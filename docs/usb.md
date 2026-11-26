@@ -32,15 +32,15 @@ What it needs on the host:
 
 ### Naming a device
 
+Besides `VENDOR:PRODUCT` and `BUS.DEVICE`, a device is named by what keeps while the device
+number changes:
+
 | Name | Stands for |
 |---|---|
-| `VENDOR:PRODUCT` | the model |
-| `BUS.DEVICE` | the number the host gave it |
 | `port:9-2.2` | its port: the name of its directory in `/sys/bus/usb/devices` |
 | `serial:…` | its serial number |
 
-The port and the serial number keep while the device number changes. desk looks the number up
-each time it needs one and refuses a name that fits several devices.
+desk looks the number up each time it needs one and refuses a name that fits several devices.
 
 The scenario steps `usb_add` and `usb_rm` do what `desk usb add|rm` does between other steps;
 `usb_add` waits up to its `timeout` for a device that is coming back.
@@ -77,10 +77,12 @@ The fork adds the hubs, devices served by another process and QEMU's `vfio-user-
 A port path is the ports from the root port down: `5.1.4` is port 4 of the hub on port 1 of the
 hub on root port 5.
 
-| Root ports | Speed | Hubs |
-|---|---|---|
-| 1-4 | USB 3 | none |
-| 5-8 | USB 2 | virtual USB 2.0 hubs of up to 15 ports, five deep at most |
+| Root ports | Speed |
+|---|---|
+| 1-4 | USB 3 |
+| 5-8 | USB 2 |
+
+Hubs, which are virtual USB 2.0 hubs of up to 15 ports, stand on 5-8, five deep at most.
 
 ## Getting the binary
 

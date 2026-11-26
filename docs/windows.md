@@ -8,7 +8,7 @@ Windows is in [skill/windows.md](../skill/windows.md); this file holds the choic
 - [Commands](#commands)
 - [Keyboard](#keyboard)
 - [Background work](#background-work)
-- [Defender, settings and first-run tips](#defender-settings-and-first-run-tips)
+- [Defender, settings and other provisioning](#defender-settings-and-other-provisioning)
 - [A calm guest](#a-calm-guest)
 - [The in-session agent](#the-in-session-agent)
 
@@ -17,7 +17,7 @@ Windows is in [skill/windows.md](../skill/windows.md); this file holds the choic
 The ISO, the virtio-win ISO and the Win32-OpenSSH MSI are downloaded into `cache/` when missing
 and checked against the SHA-256 pinned in its `block.toml`.
 
-| Part | Choice | Why |
+| Part | Choice | Note |
 |---|---|---|
 | TPM | none | LabConfig bypass |
 | Disk | virtio, with the viostor driver loaded by Setup | QEMU 10.2's AHCI emulation crashes under Windows |
@@ -72,14 +72,15 @@ How Windows Update is kept off:
 - Its scan tasks, the Store's and the language components' are off. The orchestrator's refuse an
   administrator, so a one-shot task does it as SYSTEM.
 
-Provisioning reads all of it back and fails naming what did not hold. What follows for a guest:
+Provisioning reads all of it back and fails naming what did not hold.
 
-- It cannot add optional features or language packs, and the Store and winget's Store source
-  have no server.
-- The Widgets feed still loads once per boot, and Defender still updates its signatures about a
-  minute after a restore.
+A guest therefore cannot add optional features or language packs, and the Store and winget's
+Store source have no server.
 
-## Defender, settings and first-run tips
+What is left: the Widgets feed still loads once per boot, and Defender still updates its
+signatures about a minute after a restore.
+
+## Defender, settings and other provisioning
 
 - Provisioning excludes the folders where tests run and write programs from Defender, whose
   real-time protection Tamper Protection keeps on: `C:\Users`, `C:\desk`, the program folders,
@@ -89,14 +90,10 @@ Provisioning reads all of it back and fails naming what did not hold. What follo
   (59213768, 61090762) with ViVeTool v0.3.4 (GPL-3.0, downloaded and checked against a pinned
   SHA-256), so `desk win taskbar --edge/--size` work on every build.
 - `desk/winsettings.py` writes theme, taskbar, transparency and text size where the Settings app
-  writes them, and reads every setting back.
-- Contrast themes are applied by opening their theme file in the session, and the wallpaper with
-  `SystemParametersInfo` there (from SSH it changes nothing).
+  writes them, applies contrast themes by opening their theme file in the session and the
+  wallpaper with `SystemParametersInfo` there (from SSH it changes nothing), and reads every
+  setting back.
 - No accent colour: Settings derives a palette from it that nothing else computes.
-- The in-session agent removes `PSExecutionPolicyPreference` from its environment after loading
-  its own scripts. It runs with `-ExecutionPolicy Bypass`, which every program it starts would
-  inherit, and a product's own scripts must meet Windows' default policy (Restricted) as on a
-  user's machine.
 - Notepad's first-run teaching tip is marked closed in its settings: UI Automation gets nothing
   from its window while the tip is open.
 - Provisioning turns the IANA time zone into Windows' id with ICU's `ucal_getWindowsTimeZoneID`
@@ -151,14 +148,16 @@ the logged-in session (`images/distros/windows-11/agent/agent.ps1`, its port for
 
 The agent serves one request at a time, so nothing may hold it:
 
-| What | Limit |
-|---|---|
-| A connection that sends nothing | dropped after 5 s |
-| A tree walk | ends after 20 s |
-| A program that is waited for (`exec --gui --wait`) | waited for on a thread of its own |
+- A connection that sends nothing is dropped after 5 s.
+- A tree walk ends after 20 s.
+- A program that is waited for (`exec --gui --wait`) is waited for on a thread of its own.
 
 A request whose caller gave up waiting (its connection closed) is left undone when the agent gets
 to it: the caller was told it failed.
+
+The agent removes `PSExecutionPolicyPreference` from its environment after loading its own
+scripts. It runs with `-ExecutionPolicy Bypass`, which every program it starts would inherit, and
+a product's own scripts must meet Windows' default policy (Restricted) as on a user's machine.
 
 ### Lost connections and action ids
 

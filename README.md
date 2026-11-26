@@ -88,8 +88,8 @@ What is the host's own lives outside the repository:
 
 - Images, runs and reports are in `~/.local/share/desk` unless `~/.config/desk/config.toml` says
   otherwise (`$DESK_HOME` and `$DESK_URI` win over the file).
-- The guests' time zone and keyboard layout come from the same file, else from the host.
-  `desk doctor` shows the ones guests get and where they come from.
+- The guests' time zone and keyboard layout are set in the same file. `desk doctor` shows the
+  ones guests get and where they come from.
 - The host's images are in `~/.config/desk/images/` and its own blocks beside them
   ([docs/images.md](docs/images.md#blocks-of-the-hosts-own)).
 

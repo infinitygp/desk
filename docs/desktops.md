@@ -40,9 +40,9 @@ What each desktop needed beyond that:
   removes), on the terminal its unit keeps getty off: Debian's and Ubuntu's tty7. On tty1 there,
   getty hung the session up within a second.
 
-`desk display` on Plasma and Hyprland reads the mode and scale back. One the desktop did not take
-is refused and the one before put back; Hyprland takes a scale that does not divide the mode as
-one near it.
+`desk display` on Plasma and Hyprland reads the mode and scale back: one the desktop did not take
+(Hyprland takes a scale that does not divide the mode as one near it) is refused and the one
+before put back.
 
 ## Browsers
 
@@ -127,4 +127,5 @@ Typing:
   extension's `SetClipboard`), since AT-SPI's text replacement leaves web pages' input events
   out.
 - `desk type` into a browser window whose focus is not in a text field is refused.
-- Walks of the tree stop after 20 s.
+
+Walks of the tree stop after 20 s.

@@ -39,7 +39,7 @@ A step that loses the guest (exit 2) says whether its VM still runs and what the
 (`runs.host_state`: free disk where the run and libvirt's logs are, memory, swap, other runs),
 since a full disk that ends QEMU shows in the step only as "Connection refused".
 
-How a lost connection is told from a command's own exit code 255:
+How a lost connection is told from a command's own exit code 255, and what is sent again:
 
 - ssh's own 255 is told from a command's by what ssh prints last at `LogLevel=ERROR`.
 - When ssh prints nothing (a closed connection is logged at INFO), it is told by `exit 0`

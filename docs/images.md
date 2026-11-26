@@ -122,9 +122,10 @@ What some of them mean in full, and what a change of one costs:
 
 - `layout`: `pl` is Polish (programmer's), US plus AltGr letters, so Polish letters are real key
   presses too; any other layout moves keys desk cannot know of.
-- `layout` and `timezone` come from `config.toml` or the host unless the image sets them
-  ([Host requirements](../README.md#host-requirements)). Provisioning applies them, so a change
-  is a new warm state; a run keeps the ones its guest was provisioned with in `run.json`.
+- Unless the image sets them, `timezone` comes from `config.toml`, else the host, and `layout`
+  from `config.toml`, else `us` ([Host requirements](../README.md#host-requirements)).
+- Provisioning applies `layout` and `timezone`, so a change is a new warm state; a run keeps the
+  ones its guest was provisioned with in `run.json`.
 - `memory_mib` and `vcpus`: the warm-up and every run set them on the installed domain, so a
   change is a new warm state, not a new install. `desk up --memory/--cpus` gives one run other
   sizes, booting cold when they differ from the warm state's.
@@ -157,16 +158,17 @@ restoring the warm state moves the clock forward.
 
 Blocks only one host needs (its language, its hardware) are kept on that host, in
 `~/.config/desk/distros/`, `desktops/` and `addons/` (`$XDG_CONFIG_HOME`), laid out like
-`images/` (a distro with versions alike). desk offers them with the shipped ones:
+`images/` (a distro with versions alike). desk offers them with the shipped ones, within these
+limits:
 
 - A shipped distro takes only the desktops it lists: a desktop of the host's own goes with a
   distro of the host's own, and brings itself what the shipped desktops get from
   `images/shared/desktop.sh`.
 - A version of a shipped distro that it does not list is a distro of the host's own named like
   one (`distros/fedora-46/`), which `only = ["fedora"]` does not cover.
-- A name is in one of the two places only. A name desk cannot use fails only the images that use
-  it, and `desk image blocks` says why: a block's or a distro version's in both places, a
-  desktop's or an addon's with a '-', a distro's that with a '-' begins another's.
+- A name is in one of the two places only. A name desk cannot use (a block's or a distro
+  version's in both places, a desktop's or an addon's with a '-', a distro's that with a '-'
+  begins another's) fails only the images that use it, and `desk image blocks` says why.
 - A block moved from one to the other keeps its builds: fingerprints name files within their
   root, as they do for a checkout and a release of the same commit.
 
@@ -237,7 +239,6 @@ bin/desk up windows-11-xlu --usbvfiod              # cold in ~25 s (Windows) and
 - A guest that does not answer is left running and the command fails; a run that is off is saved
   as it is.
 - A failed save leaves the run (off) for another try and no half an image.
-- Last, the run is taken down as `desk down` does, report included.
 
 ### What the build holds
 
@@ -255,6 +256,8 @@ bin/desk up windows-11-xlu --usbvfiod              # cold in ~25 s (Windows) and
 - The run's extra disks (`desk disk`) are not part of the image.
 - It is a full copy: about the size of the used disk (~13 GiB for a Windows run). Old builds of
   it go like those of any image; the current one stays.
+
+Last, the run is taken down as `desk down` does, report included.
 
 ### Runs of a derived image
 

@@ -70,11 +70,12 @@ What runs in the guest goes through one helper, `helper.ps1`:
 
 ## Stopping and watchdogs
 
-Every capture has a watchdog in the guest (`helper.ps1 -Watch`):
+Every capture has a watchdog in the guest (`helper.ps1 -Watch`).
 
-- It stops the capture at its duration (by a stopwatch, so `desk clock` does not move it) or its
-  files' size, also when desk is gone, and writes why.
-- `desk down`, gc and the end of a scenario stop and collect what is open.
+It stops the capture at its duration (by a stopwatch, so `desk clock` does not move it) or its
+files' size, also when desk is gone, and writes why.
+
+`desk down`, gc and the end of a scenario stop and collect what is open.
 
 Stopping several sessions (`stop --all`, `observe_stop = true`, `desk down`) goes in two passes:
 
