@@ -1,8 +1,8 @@
 # Working on desk
 
-`desk` runs disposable VMs that an agent drives like a person would. `README.md` explains how it
-is built and why; `skill/SKILL.md` is what the agents that *use* desk read. This file is for
-changing desk itself.
+`desk` runs disposable VMs that an agent drives like a person would. `README.md` is the way in
+(what desk is, installing, the host); `docs/` explains how it is built and why; `skill/SKILL.md`
+is what the agents that *use* desk read. This file is for changing desk itself.
 
 ## What must stay true
 
@@ -19,7 +19,7 @@ changing desk itself.
   which images exist is the host's business (`~/.config/desk/config.toml`, `DESK_HOME`). Hosts
   are Arch Linux and Fedora and what is built on them: a host requirement gets its package name
   for both in `desk/doctor.py` (checked with `pacman -Qo` and `dnf repoquery --whatprovides`) and
-  in the README's table.
+  in the README's table ("Host requirements").
 - **Nothing of the projects that use desk.** Their apps, emulators, rigs and scenarios stay out of
   code, tests, docs and commit messages; a feature is described for what it does, and examples
   use neutral names.
@@ -29,7 +29,8 @@ changing desk itself.
 - **The state lock is for starting and destroying domains only.** Booting, reports, videos and
   anything else slow happen outside it (`runs.up`, `evidence.finish`, `runs.gc_idle`).
 - A behaviour that agents rely on is described in `skill/SKILL.md`; change both together. Design
-  and reasons go into `README.md`.
+  and reasons go into `docs/`, a file per topic (the README lists them under "Documentation"),
+  each starting with what it describes; the README stays the short way in.
 
 ## Checks
 
@@ -142,5 +143,5 @@ A release is the single file `desk.pyz`; hosts that only use desk download it an
 
 ## Commits
 
-One per fix, a single line `type: what is different now` in the words of the README, no body.
-The tests of a fix go into its commit; run the suite before committing, not after.
+One per fix, a single line `type: what is different now` in the words of the README and `docs/`,
+no body. The tests of a fix go into its commit; run the suite before committing, not after.

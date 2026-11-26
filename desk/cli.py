@@ -1418,7 +1418,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_diff)
 
     p = sub.add_parser("ls", help="list runs")
-    p.add_argument("--json", action="store_true", help="as a JSON array, for other programs (README, Runs)")
+    p.add_argument("--json", action="store_true", help="as a JSON array, for other programs (fields: docs/runs.md, \"Run list as JSON\")")
     p.set_defaults(func=cmd_ls)
     sub.add_parser("gc", help="destroy runs idle longer than $DESK_TTL s (default 2 h) and orphaned VMs"
                    ).set_defaults(func=cmd_gc)
