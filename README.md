@@ -1,14 +1,19 @@
 # desk
 
-`desk`: disposable desktop VMs that an agent drives through screenshots and real
-mouse/keyboard input, for testing desktop apps and system packages end to end.
+`desk` gives a coding agent a computer to test on: a VM with a real desktop session that starts
+in seconds and is thrown away after the test.
 
-It is made for AI coding agents: an agent starts a Linux, Windows 11 or OpenWrt guest, installs
-what it built, uses it the way a person would and judges the result from screenshots and the
-accessibility tree, instead of trusting unit tests alone. The agent learns the commands from a
-skill, [skill/SKILL.md](skill/SKILL.md), which `desk install` puts where agents look for skills
-(`~/.agents/skills`, `~/.claude/skills`). People can run the same commands by hand.
+Unit tests do not say whether a package installs, whether the app's window opens or what its
+dialog asks. In a desk run the agent installs what it built, uses it with the machine's mouse
+and keyboard as a person would, and judges what it sees in screenshots and the accessibility
+tree.
 
+The agent learns the commands from a skill, [skill/SKILL.md](skill/SKILL.md), which
+`desk install` puts where agents look for skills (`~/.agents/skills`, `~/.claude/skills`).
+People can run the same commands by hand.
+
+- Guests: Fedora, Arch, Debian or Ubuntu with GNOME, KDE Plasma, Xfce, Cinnamon or Hyprland;
+  Windows 11; OpenWrt, which has no desktop.
 - Host: x86-64 Arch Linux or Fedora, or a distribution built on them, with KVM; Python 3.11 or
   newer as `/usr/bin/python3`. Each image takes 5-25 GiB. Details:
   [Host requirements](#host-requirements).
