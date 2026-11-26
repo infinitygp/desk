@@ -144,6 +144,10 @@ the run's QEMU process (the vCPUs and the device emulation done for the guest), 
 UI Automation and programs on the desktop, which SSH sessions cannot see, go through an agent in
 the logged-in session (`images/distros/windows-11/agent/agent.ps1`, its port forwarded like SSH).
 
+The agent removes `PSExecutionPolicyPreference` from its environment after loading its own
+scripts. It runs with `-ExecutionPolicy Bypass`, which every program it starts would inherit, and
+a product's own scripts must meet Windows' default policy (Restricted) as on a user's machine.
+
 ### One request at a time
 
 The agent serves one request at a time, so nothing may hold it:
@@ -154,10 +158,6 @@ The agent serves one request at a time, so nothing may hold it:
 
 A request whose caller gave up waiting (its connection closed) is left undone when the agent gets
 to it: the caller was told it failed.
-
-The agent removes `PSExecutionPolicyPreference` from its environment after loading its own
-scripts. It runs with `-ExecutionPolicy Bypass`, which every program it starts would inherit, and
-a product's own scripts must meet Windows' default policy (Restricted) as on a user's machine.
 
 ### Lost connections and action ids
 
