@@ -154,6 +154,7 @@ Issues are welcome: a bug report with the command, its output, `desk --version` 
 
 ```bash
 /usr/bin/python3 -m unittest discover -s tests -t .   # unit tests, no VM (Python's libvirt bindings)
+ruff check desk scripts tests                         # lint, with the rules ruff.toml chooses
 bin/desk selftest fedora-44-gnome --reboot            # end to end in a real run, ~1 min
 ```
 
