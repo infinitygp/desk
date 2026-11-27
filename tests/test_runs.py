@@ -257,6 +257,23 @@ class ColdReason(unittest.TestCase):
                 self.assertIn("does not say which time zone and keyboard layout", runs.cold_reason(spec))
                 self.assertFalse(runs.warm_is_current(spec))
 
+    def test_a_warm_state_held_by_a_run_and_one_without_a_uuid(self):
+        from desk.config import load_image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = load_image("fedora-44-gnome")
+            (Path(tmp) / "memory.save").write_bytes(b"")
+            saved = mock.Mock()
+            with mock.patch("desk.runs.warm_stale", return_value=None), \
+                    mock.patch("desk.runs.conn", return_value=saved), \
+                    mock.patch("desk.runs.uuid_active", return_value=True) as active:
+                saved.saveImageGetXMLDesc.return_value = "<domain><uuid>8a1c</uuid></domain>"
+                self.assertEqual(runs.cold_reason(spec, Path(tmp)), "warm state of fedora-44-gnome is in use by another run")
+                active.assert_called_once_with("8a1c")
+                saved.saveImageGetXMLDesc.return_value = "<domain><name>desk-x</name></domain>"
+                with self.assertRaisesRegex(DeskError, r"names no domain UUID .*\(desk image warm fedora-44-gnome --force\)"):
+                    runs.cold_reason(spec, Path(tmp))
+
 
 class Up(unittest.TestCase):
     """The state lock is held until the domain runs, and not while its guest boots."""

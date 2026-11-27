@@ -457,7 +457,10 @@ def cold_reason(spec: ImageSpec, warm_dir: Path | None = None) -> str | None:
     if stale:
         return f"warm state of {spec.name} {stale} (desk image warm {spec.name} --force)"
     saved_xml = conn().saveImageGetXMLDesc(str(warm), libvirt.VIR_DOMAIN_SAVE_IMAGE_XML_SECURE)
-    if uuid_active(domain_uuid(saved_xml)):
+    uuid = domain_uuid(saved_xml)
+    if not uuid:
+        raise DeskError(f"warm state of {spec.name} names no domain UUID in {warm} (desk image warm {spec.name} --force)")
+    if uuid_active(uuid):
         # Restores share the save image's UUID, so only one can run at a time.
         return f"warm state of {spec.name} is in use by another run"
     return None

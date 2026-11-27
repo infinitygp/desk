@@ -252,7 +252,7 @@ def spare_usb_keyboards(domain: ET.Element) -> list[ET.Element]:
     return [k for k in keyboards if k.get("bus") == "usb"] if any(k.get("bus") == "ps2" for k in keyboards) else []
 
 
-def domain_uuid(xml: str) -> str:
+def domain_uuid(xml: str) -> str | None:
     return ET.fromstring(xml).findtext("uuid")
 
 
