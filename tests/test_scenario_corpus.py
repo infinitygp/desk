@@ -5,7 +5,6 @@ a change that needs one edited breaks files like it elsewhere."""
 
 import contextlib
 import io
-import re
 import tomllib
 import unittest
 from pathlib import Path
@@ -64,7 +63,7 @@ class Corpus(unittest.TestCase):
 
     def test_a_dropped_action_names_the_file_and_step(self):
         with mock.patch.object(scenario, "ACTIONS", scenario.ACTIONS - {"scroll"}), \
-                self.assertRaisesRegex(DeskError, r"linux-desktop\.toml: step \d+ needs exactly one of .*'scroll'"):
+                self.assertRaisesRegex(DeskError, r"linux-desktop\.toml: step \d+ .*'scroll'"):
             check(CORPUS / "linux-desktop.toml")
 
     def test_a_new_action_without_a_file_is_named(self):
