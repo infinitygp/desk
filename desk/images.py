@@ -137,7 +137,8 @@ def build(spec: ImageSpec, force: bool = False, promote_it: bool = True) -> str:
         root = ET.fromstring(dom.XMLDesc(0))
         disk = Path(next(d for d in root.iter("disk") if d.get("device") == "disk").find("source").get("file"))
         if dom.isActive() and disk.exists():
-            vspec = replace(spec, base_version=disk.parent.name.removeprefix(f"{spec.base_name}."))
+            version = disk.parent.name.removeprefix(f"{spec.base_name}.")
+            vspec = replace(spec, base_version=version)
             _log(f"attaching to running build domain {name}")
         else:
             # Left by an interrupted build; whatever it installed is incomplete.
@@ -147,7 +148,8 @@ def build(spec: ImageSpec, force: bool = False, promote_it: bool = True) -> str:
         if vspec is None:
             if promote_it and current(link) and not force:
                 raise DeskError(f"{spec.name} already built (use --force to install a new build)")
-            vspec = replace(spec, base_version=new_version())
+            version = new_version()
+            vspec = replace(spec, base_version=version)
             vspec.base_dir.mkdir(parents=True)
             _virt_install(vspec, name, deadline)
         _wait_shutoff(name, timeout=max(60.0, deadline - time.monotonic()))
@@ -165,7 +167,7 @@ def build(spec: ImageSpec, force: bool = False, promote_it: bool = True) -> str:
     _seal(vspec)
     if promote_it:
         promote(link, vspec.base_dir)
-    return vspec.base_version
+    return version
 
 
 def install_problem(spec: ImageSpec, console: str) -> str | None:
