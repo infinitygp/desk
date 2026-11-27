@@ -156,7 +156,7 @@ def _tunnel(run_id: str, port: int, local: int) -> None:
     """Keep the tunnel up while the run exists: SSH drops with every reboot or snapshot restore."""
     from . import runs
 
-    child = None
+    child: subprocess.Popen | None = None
 
     def end(*_):
         if child is not None and child.poll() is None:
