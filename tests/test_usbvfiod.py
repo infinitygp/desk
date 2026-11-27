@@ -243,6 +243,15 @@ class Controller(InRuns):
         with self.assertRaisesRegex(DeskError, "no free PCIe root port"):
             usbvfiod.free_root_port(self.domain([1, 2, 6]))
 
+    def test_a_port_whose_alias_has_no_name_is_not_taken(self):
+        nameless = "<controller type='pci' index='{}' model='pcie-root-port'><alias/></controller>"
+        dom = mock.Mock(**{"XMLDesc.return_value": self.XML.format(ports=nameless.format(14))})
+        with self.assertRaisesRegex(DeskError, "no free PCIe root port"):
+            usbvfiod.free_root_port(dom)
+        ports = nameless.format(14) + "<controller type='pci' index='13' model='pcie-root-port'><alias name='pci.13'/></controller>"
+        dom = mock.Mock(**{"XMLDesc.return_value": self.XML.format(ports=ports)})
+        self.assertEqual(usbvfiod.free_root_port(dom), "pci.13")
+
     def with_server(self, alive=True):
         with self.run.edit() as r:
             r.usbvfiod = {"pid": 4242, "vfio": "/r/vfio.sock", "hotplug": "/r/hotplug.sock",

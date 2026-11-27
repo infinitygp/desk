@@ -187,9 +187,9 @@ def free_root_port(dom) -> str:
     used = {int(a.get("bus"), 16) for a in root.iterfind("devices//address[@type='pci']") if a.get("bus")}
     free = []
     for c in root.iterfind("devices/controller[@type='pci']"):
-        alias = c.find("alias")
+        alias = c.find("alias[@name]")  # device_add names the bus by it
         if c.get("model") == "pcie-root-port" and alias is not None and int(c.get("index")) not in used:
-            free.append((int(c.get("index")), alias.get("name")))
+            free.append((int(c.get("index")), alias.attrib["name"]))
     if not free:
         raise DeskError("the guest has no free PCIe root port for the USB controller")
     return max(free)[1]
