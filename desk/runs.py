@@ -697,6 +697,14 @@ def _gc_idle_in_background() -> subprocess.Popen:
                          stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
 
 
+def require_build(spec: ImageSpec) -> None:
+    if spec.derived_from and not spec.base_xml.exists():
+        raise DeskError(f"the saved disk of {spec.name} is missing ({spec.base_dir}); desk image rm {spec.name} "
+                        "removes it, desk image save makes a new one from a run")
+    if not spec.base_xml.exists():
+        raise DeskError(f"base image {spec.name} not built yet (desk image build {spec.name})")
+
+
 def _up(spec: ImageSpec, run_id: str | None, cold: bool, displays: int = 1,
         resolution: tuple[int, int] | None = None, label: str | None = None, started=lambda: None,
         shared_memory: bool = False, usbvfiod: bool = False) -> Run:
@@ -708,11 +716,7 @@ def _up(spec: ImageSpec, run_id: str | None, cold: bool, displays: int = 1,
     rd = RUNS / run_id
     if rd.exists():
         raise DeskError(f"run {run_id} already exists")
-    if spec.derived_from and not spec.base_xml.exists():
-        raise DeskError(f"the saved disk of {spec.name} is missing ({spec.base_dir}); desk image rm {spec.name} "
-                        "removes it, desk image save makes a new one from a run")
-    if not spec.base_xml.exists():
-        raise DeskError(f"base image {spec.name} not built yet (desk image build {spec.name})")
+    require_build(spec)
     # Pin the builds now: `desk maintain` may switch the current ones while this run starts.
     base_dir, warm_dir = spec.base_dir.resolve(), spec.warm_dir.resolve()
     warm = warm_dir / "memory.save"

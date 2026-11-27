@@ -162,9 +162,11 @@ def run_selftest(image: str, reboot: bool = False, keep: bool = False, spec: Ima
         print(f"{'PASS' if ok else 'FAIL'}  {name:<34} {time.monotonic() - t0:5.1f}s  {detail}", flush=True)
         return ok
 
+    # Nothing to test is no result rather than a failed one.
+    runs.require_build(spec)
     # A build under test (desk maintain) must restore its warm state; so must any image that has
     # a usable one. Only where none is to be had is a cold boot what the step checks.
-    cold_reason = runs.cold_reason(spec) if spec.base_xml.exists() else None
+    cold_reason = runs.cold_reason(spec)
     usable = (spec.warm_dir / "memory.save").exists() and runs.warm_is_current(spec)
     if cold_reason and usable and not spec.warm_version:
         # Held by another run: a cold boot would pass without the restore having been tried.

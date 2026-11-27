@@ -271,10 +271,22 @@ class SelftestStart(unittest.TestCase):
     def test_a_host_without_room_is_no_result_rather_than_a_failed_one(self):
         from desk import selftest
 
-        with mock.patch("desk.selftest.runs.up", side_effect=Busy("not enough free memory for fedora-44-gnome")), \
+        with mock.patch("desk.selftest.runs.require_build"), \
+                mock.patch("desk.selftest.runs.up", side_effect=Busy("not enough free memory for fedora-44-gnome")), \
                 mock.patch("desk.maintain.record") as record, \
                 self.assertRaises(Busy):
             selftest.run_selftest("fedora-44-gnome", spec=load_image("fedora-44-gnome"))
+        record.assert_not_called()
+
+    def test_an_image_not_built_is_no_result_rather_than_a_failed_one(self):
+        from desk import selftest
+
+        # The test home has no builds; the start fails as runs.up does there.
+        missing = DeskError("base image fedora-44-gnome not built yet (desk image build fedora-44-gnome)")
+        with mock.patch("desk.selftest.runs.up", side_effect=missing) as up, mock.patch("desk.maintain.record") as record, \
+                self.assertRaisesRegex(DeskError, r"base image fedora-44-gnome not built yet \(desk image build fedora-44-gnome\)"):
+            selftest.run_selftest("fedora-44-gnome", spec=load_image("fedora-44-gnome"))
+        up.assert_not_called()
         record.assert_not_called()
 
     def test_a_warm_state_another_run_holds_is_not_passed_over_by_a_cold_boot(self):
@@ -285,7 +297,7 @@ class SelftestStart(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "memory.save").write_bytes(b"")
             spec = SimpleNamespace(family="linux", desktop="gnome", base_xml=Path(tmp) / "memory.save", warm_dir=Path(tmp),
-                                   warm_version=None)
+                                   warm_version=None, derived_from=None)
             held = "warm state of x is in use by another run"
             with mock.patch("desk.selftest.runs.cold_reason", return_value=held), \
                     mock.patch("desk.selftest.runs.warm_is_current", return_value=True), \
@@ -303,7 +315,7 @@ class SelftestStart(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "memory.save").write_bytes(b"")
             spec = SimpleNamespace(name="x", family="linux", desktop="gnome", base_xml=Path(tmp) / "memory.save", warm_dir=Path(tmp),
-                                   warm_version=None)
+                                   warm_version=None, derived_from=None)
             cold = mock.Mock(id="ab12cd", domain="desk-ab12cd")
             with mock.patch("desk.selftest.runs.cold_reason", return_value=None), \
                     mock.patch("desk.selftest.runs.warm_is_current", return_value=True), \
