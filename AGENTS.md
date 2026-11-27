@@ -121,14 +121,14 @@ A release is the single file `desk.pyz`; hosts that only use desk download it an
 1. Choose the version from what changed since the last tag (`git log $(git describe --tags --abbrev=0)..`):
    `vX.Y.Z`, minor for new commands or behaviour, patch for fixes. The tag is the only place the
    version lives.
-2. On this host: the unit tests, then the build as the workflow runs it,
+2. On this host: ruff and the unit tests ("Checks"), then the build as the workflow runs it,
    `/usr/bin/python3 scripts/build.py --version vX.Y.Z --output ~/.cache/desk-release/desk.pyz`,
    and `~/.cache/desk-release/desk.pyz --version`.
 3. Try that file where no checkout is: push it into a run of `fedora-44-gnome`, put it at
    `~/.local/bin/desk`, run `desk install` and `desk doctor` there (the procedure of "A host of
    the other kind", with the file instead of the tree).
 4. `git tag vX.Y.Z && git push origin main vX.Y.Z`; the tag starts `.github/workflows/release.yml`
-   (Fedora 44 container: unit tests, build, `gh release create`). Watch it:
+   (Fedora 44 container: ruff, unit tests, build, `gh release create`). Watch it:
    `gh run watch --repo infinitygp/desk $(gh run list --repo infinitygp/desk --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')`.
 5. Check the release: `gh release view vX.Y.Z --repo infinitygp/desk` lists `desk.pyz`, and
    `desk update` of an installed release (a copy in `~/.cache/desk-release/`, run with its own

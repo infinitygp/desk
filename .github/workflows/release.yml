@@ -16,12 +16,15 @@ jobs:
       contents: write
     steps:
       - name: Tools
-        run: dnf install -y -q git python3 python3-libvirt gh
+        run: dnf install -y -q git python3 python3-libvirt gh ruff
 
       - name: Checkout
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+
+      - name: Ruff
+        run: ruff --version && ruff check desk scripts tests
 
       - name: Unit tests
         run: |
