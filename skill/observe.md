@@ -88,7 +88,8 @@ In a scenario:
 provider = "procmon"
 label = "app"              # steps name it; default: the provider's name
 process = "app.exe"
-duration = 600
+duration = 600             # seconds, as --duration (default 1800)
+max_mb = 1024              # MiB its files may grow to, as --max-mb (default 4096)
 options = {csv = true}     # the provider's options, as --set takes them
 # start = "step"           # instead of before the first step: at an observe_start step
 [[step]]

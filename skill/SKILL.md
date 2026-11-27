@@ -80,6 +80,7 @@ the tree is empty or doubtful. Pixel coordinates are those of the screenshot, or
 | `desk offline on [--ports 443] \| off \| status` | Refuse the guest's outgoing connections but DNS (or only those to the ports) with its own firewall; desk's SSH and agent keep working; lasts over reboots |
 | `desk ls [--json]`, `desk down [ID] [--all] [--keep] [--diff] [--no-report]`, `desk gc` | List (with who holds each run; `--json` includes `created` in Unix seconds to distinguish runs with the same name; the fields: `docs/runs.md` in desk's repository, "Run list as JSON"), destroy (writing the report first), clean up idle runs |
 | `desk view` | Tell the user how to watch the run live (VNC through an SSH tunnel) |
+| `desk -r ID ssh` | A shell in the guest as the desktop user, for the user to type in at a terminal; your own commands go through `desk exec`, which the guest stops at its timeout |
 | `desk view --socket PATH [--monitor N] [--control]`, `desk view --stop PATH\|all` | The run's screen for another program: VNC without a password on a unix socket only this user may open, for as long as the run exists (`desk down` removes it and disconnects its viewers). View only: a viewer's keys, pointer and clipboard never reach the guest. Opening a view-only socket or stopping a view leaves the idle clock and timeline alone; opening with `--control` allows input and counts as activity. One socket per monitor, counted from the left (`--monitor 2`) |
 | `desk forward PORT[:LOCAL]`, `desk forward`, `desk forward --stop PORT\|all`, `desk up IMAGE --forward PORT` | Reach a guest port from the host (127.0.0.1, the same number when free and not another run's tunnel, else printed) for as long as the run exists, across reboots and snapshot restores; a port already forwarded keeps its local port (`--stop` it first to move it) |
 | `desk browser open URL\|/PATH [--browser chromium]` | Open an address in the current tab of the browser in the focused window (Firefox when no browser is; `--browser firefox\|chromium` picks one and starts it), as a link from another program would; a path is opened on the site shown now (`/podman`, `/system/services`); an address that differs from the page shown only after `#` loads that page afresh (the browsers load no page for such a link from another program). Exits 1 and says what the browser shows instead when the page did not load (server not found, connection refused, a certificate warning, a server that does not answer) |
@@ -184,7 +185,8 @@ images this host has defined and which of them it has built: a host keeps the im
 not all of them. When `desk up` says an image is not defined here, it prints the
 `desk image add ...` that defines it; run that, then build that one image (`desk maintain --only
 NAME` builds, warms and selftests it; 10-25 minutes and 5-25 GB, so not the others along with
-it). An image with an addon runs on the install of the one without (`-cockpit` on
+it). While it installs, `desk image shot NAME` prints the path of a screenshot of the install: a
+graphical installer waiting for an answer is the usual reason one hangs. An image with an addon runs on the install of the one without (`-cockpit` on
 `fedora-44-gnome`) and only needs its own warm state once that is built; without a warm state a
 run still starts, cold, in ~20 s. `desk image blocks` lists what images can be made of,
 `desk image show NAME` the settings an image ends up with.
