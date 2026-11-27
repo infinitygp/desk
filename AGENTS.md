@@ -28,6 +28,11 @@ is what the agents that *use* desk read. This file is for changing desk itself.
   absence is not an error.
 - **The state lock is for starting and destroying domains only.** Booting, reports, videos and
   anything else slow happen outside it (`runs.up`, `evidence.finish`, `runs.gc_idle`).
+- **A renamed or removed form keeps working for one minor release.** A scenario key or a command
+  option that is renamed or goes away is still accepted, with a warning on stderr that names what
+  replaces it, by every release of the minor version that changes it (all of 0.3.x when 0.3.0
+  renames it); 0.4.0 may refuse it. The commit that renames it and the one that drops the old
+  form are both marked breaking (Commits).
 - A behaviour that agents rely on is described in `skill/SKILL.md`; change both together. Design
   and reasons go into `docs/`, a file per topic (the README lists them under "Documentation"),
   each starting with what it describes; the README stays the short way in.

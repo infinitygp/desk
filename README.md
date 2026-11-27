@@ -18,7 +18,10 @@ People can run the same commands by hand.
   newer as `/usr/bin/python3`. Each image takes 5-25 GiB. Details:
   [Host requirements](#host-requirements).
 - Status: maintained by one author; releases are 0.x, so commands and the scenario format can
-  still change between them. Issues are welcome ([Contributing](#contributing)).
+  still change between minor releases. A scenario key or command option that is renamed or
+  removed keeps working, with a warning that names what replaces it, in every release of the
+  minor version that changes it (all of 0.3.x when 0.3.0 renames it), and a release's notes list
+  such changes first. Issues are welcome ([Contributing](#contributing)).
 
 How it works:
 
