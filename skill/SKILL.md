@@ -186,8 +186,8 @@ not all of them. When `desk up` says an image is not defined here, it prints the
 `desk image add ...` that defines it; run that, then build that one image (`desk maintain --only
 NAME` builds, warms and selftests it; 10-25 minutes and 5-25 GB, so not the others along with
 it). While it installs, `desk image shot NAME` prints the path of a screenshot of the install: a
-graphical installer waiting for an answer is the usual reason one hangs. An image with an addon runs on the install of the one without (`-cockpit` on
-`fedora-44-gnome`) and only needs its own warm state once that is built; without a warm state a
+graphical installer waiting for an answer is the usual reason one hangs. An image with an addon
+runs on the install of the one without (`-cockpit` on `fedora-44-gnome`) and only needs its own warm state once that is built; without a warm state a
 run still starts, cold, in ~20 s. `desk image blocks` lists what images can be made of,
 `desk image show NAME` the settings an image ends up with.
 
