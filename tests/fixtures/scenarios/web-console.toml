@@ -1,0 +1,42 @@
+# A page of the guest's web console, opened in each of desk's browsers at a phone's width and at
+# the desktop's, with the errors on the page's console counted.
+image = "fedora-44-gnome-cockpit"
+
+[[step]]
+prepare = true
+
+[[step]]
+prepare = "admin"
+
+[[step]]
+open = "/system"
+timeout = 60
+
+[[step]]
+console_errors = "reset"
+
+[[step]]
+open = "https://localhost:9090/example#/tasks"
+browser = "chromium"
+timeout = 90
+
+[[step]]
+viewport = "390x700"
+browser = "chromium"
+
+[[step]]
+click = "Tasks"
+role = "link"
+
+[[step]]
+viewport = "reset"
+
+[[step]]
+open = "/example"
+browser = "firefox"
+
+[[step]]
+viewport = "1280x800"
+
+[[step]]
+console_errors = 0

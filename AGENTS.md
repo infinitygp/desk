@@ -53,7 +53,10 @@ guest; whatever talks to one is tried in one before it is committed:
   process holding a lock, `DESK_TTL=5 bin/desk gc`) and look at what is left afterwards
   (`bin/desk ls`, `virsh -c qemu:///session list`).
 - A change to the scenario format: the scenario files that projects already have (their
-  `test/desk/*.toml`) must still pass `bin/desk scenario check`.
+  `test/desk/*.toml`) must still pass `bin/desk scenario check`, and so must the corpus in
+  `tests/fixtures/scenarios/` (`tests/test_scenario_corpus.py`, which also wants every action and
+  option used there). Files are added to the corpus, never edited: a change that needs one of them
+  edited breaks the projects' files too.
 - The usbvfiod controller (`desk/usbvfiod.py`, `hotplug.py`, `hubs.py`): the unit tests talk to a
   fake server, so try the real one in a guest too: `DESK_USBVFIOD=PATH bin/desk up windows-11
   --usbvfiod --name uv`, the controller and its root hub in `Get-PnpDevice` (status OK, problem

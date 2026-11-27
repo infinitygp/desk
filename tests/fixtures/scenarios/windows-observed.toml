@@ -1,0 +1,79 @@
+# A Windows application on two monitors, observed while it runs: Process Monitor and an ETW
+# session from the first step, the IPC listings from a step on, marks between; Windows settings
+# and the monitors changed under it.
+image = "windows-11"
+displays = 2
+record = true
+
+[build]
+artifacts = ["dist/ExampleApp-Setup.exe"]
+
+[[observe]]
+provider = "procmon"
+label = "pm"
+process = "ExampleApp.exe"
+duration = 600
+max_mb = 512
+options = {csv = true}
+
+[[observe]]
+provider = "etw"
+start = "before"
+options = {providers = ["Microsoft-Windows-Kernel-Process:0x10:4"], tracerpt = true}
+
+[[observe]]
+provider = "ipc"
+label = "ipc"
+start = "step"
+options = {udp = true}
+
+[[step]]
+exec = "Start-Process -Wait C:/Users/tester/desk/ExampleApp-Setup.exe -ArgumentList '/S'"
+timeout = 600
+
+[[step]]
+gui = ["C:/Program Files/Example App/ExampleApp.exe", "--profile", "test"]
+
+[[step]]
+mark = "app started"
+
+[[step]]
+observe_start = "ipc"
+
+[[step]]
+expect = "Example App"
+role = "window"
+timeout = 60
+
+[[step]]
+win = "theme dark"
+
+[[step]]
+win = "taskbar --align left --autohide on"
+
+[[step]]
+win = "text-size 150"
+
+[[step]]
+display = {resolution = "1280x800", monitor = 1}
+
+[[step]]
+display = {scale = 150, monitor = 2}
+
+[[step]]
+display = {resolution = "1920x1080", scale = 125}
+
+[[step]]
+display = {monitor = 2, connected = false}
+
+[[step]]
+display = {monitor = 2, connected = true}
+
+[[step]]
+observe_stop = "ipc"
+
+[[step]]
+mark = "settings changed"
+
+[[step]]
+observe_stop = true

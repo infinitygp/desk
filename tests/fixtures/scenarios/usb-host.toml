@@ -1,0 +1,62 @@
+# USB devices: one the guest has from the start, others plugged in and out by ID, serial, address
+# and host port, and a device emulated on the host behind two hubs of usbvfiod's controller.
+# Programs on the host start the emulation and say where the device appeared.
+image = "windows-11"
+usb = ["1209:0001"]
+usbvfiod = true
+
+[[step]]
+host = ["tools/example-device", "start", "--serial", "EXAMPLE0001"]
+env = {EXAMPLE_LOG = "debug"}
+timeout = 30
+name = "the emulated device starts"
+
+[[step]]
+host = ["tools/example-device", "status"]
+output = "ready"
+rc = 0
+until = true
+timeout = 60
+
+[[step]]
+host = ["tools/example-device", "address"]
+save = "ADDR"
+
+[[step]]
+usb_add = "{ADDR}"
+timeout = 30
+
+[[step]]
+usb_rm = "{ADDR}"
+
+[[step]]
+usb_add = "serial:EXAMPLE0001"
+at = "5.1.4"
+hubs = ["5=1209:0002/4/hs", "5.1=/4"]
+timeout = 30
+
+[[step]]
+expect = "Example Device"
+timeout = 60
+
+[[step]]
+usb_rm = "at:5.1.4"
+
+[[step]]
+usb_add = "port:3-1.2"
+at = "6"
+
+[[step]]
+usb_rm = "serial:EXAMPLE0001"
+
+[[step]]
+usb_rm = "1209:0001"
+
+[[step]]
+usb_add = "1209:0001"
+
+[[step]]
+usb_rm = "3.7"
+
+[[step]]
+host = ["tools/example-device", "stop", "{ADDR}"]

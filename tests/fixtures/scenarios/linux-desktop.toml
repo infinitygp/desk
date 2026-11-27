@@ -1,0 +1,229 @@
+# A desktop application built for three distributions, installed and driven through its window:
+# the pointer and keyboard by element name and by screen position, the guest's clock, an extra
+# disk, the network cut off, a reboot, and a file of the guest pulled to the host.
+image = "fedora-44-gnome"
+images = ["fedora-45-gnome", "arch-gnome"]
+record = true
+disks = ["4G:data"]
+
+[build]
+run = "make package"
+artifacts = ["dist/example-app-*.rpm"]
+dir = "."
+
+[build.image.fedora-45-gnome]
+run = "make package RELEASE=45"
+
+[build.image.arch-gnome]
+run = "make package FORMAT=pacman"
+artifacts = ["dist/example-app-*.pkg.tar.zst"]
+
+[[step]]
+root = "dnf install -y /tmp/desk/example-app-*.rpm"
+only = ["fedora"]
+timeout = 600
+
+[[step]]
+root = "pacman -U --noconfirm /tmp/desk/example-app-*.pkg.tar.zst"
+only = ["arch"]
+
+[[step]]
+exec = "systemctl --user is-active example-app.service"
+until = true
+timeout = 60
+rc = 0
+output = "active"
+
+[[step]]
+gui = "example-app"
+
+[[step]]
+gui = ["example-app", "--version"]
+env = {LANG = "C.UTF-8", EXAMPLE_LEVEL = 2, EXAMPLE_SCALE = 1.5}
+output = "Example App"
+rc = 0
+timeout = 30
+
+[[step]]
+gui = ["example-app", "--wait-ready"]
+rc = 0
+until = true
+timeout = 120
+
+[[step]]
+focus = "Example App"
+
+[[step]]
+expect = "Example App"
+role = "frame"
+state = "active"
+visible = true
+timeout = 30
+
+[[step]]
+click = "New"
+role = "push button"
+exact = false
+window = "Example App"
+timeout = 10
+name = "a new note"
+
+[[step]]
+click = "Notes"
+double = true
+button = "left"
+
+[[step]]
+click = [640, 400]
+button = "right"
+
+[[step]]
+set_text = "Title"
+text = "First note"
+role = "text"
+exact = true
+window = "Example App"
+timeout = 10
+
+[[step]]
+set_text = "Subtitle"
+text = ""
+
+[[step]]
+type = "Hello from desk"
+
+[[step]]
+type = "more text"
+anywhere = true
+
+[[step]]
+key = "ctrl+s"
+
+[[step]]
+key = ["ctrl+a", "ctrl+c"]
+
+[[step]]
+expect = "Saved"
+state = ["focused", "selected"]
+
+[[step]]
+expect_absent = "Unsaved changes"
+role = "dialog"
+exact = false
+window = "Example App"
+timeout = 5
+
+[[step]]
+move = "Toolbar"
+role = "tool bar"
+exact = true
+window = "Example App"
+timeout = 5
+
+[[step]]
+move = [100, 200]
+
+[[step]]
+drag = [100, 200, 300, 400]
+
+[[step]]
+drag = ["First note", "Archive"]
+role = "list item"
+exact = false
+window = "Example App"
+timeout = 10
+
+[[step]]
+scroll = [640, 400, 3]
+
+[[step]]
+scroll = [640, 400, -3]
+
+[[step]]
+press = "Record"
+role = "push button"
+exact = true
+window = "Example App"
+timeout = 5
+button = "left"
+
+[[step]]
+release = true
+
+[[step]]
+press = [500, 300]
+button = "middle"
+
+[[step]]
+release = [520, 320]
+
+[[step]]
+press = "Volume"
+
+[[step]]
+release = "Volume end"
+role = "slider"
+exact = false
+window = "Example App"
+timeout = 5
+
+[[step]]
+shot = "after editing"
+
+[[step]]
+wait = true
+timeout = 20
+
+[[step]]
+wait = 2
+soft = true
+
+[[step]]
+clock = "+3d"
+step = "1d"
+timeout = 300
+
+[[step]]
+clock = "-2h30m"
+
+[[step]]
+clock = "2027-01-01 09:00"
+
+[[step]]
+clock = "reset"
+
+[[step]]
+disk_add = "2G:spare"
+
+[[step]]
+disk_add = "1G"
+
+[[step]]
+disk_rm = "spare"
+timeout = 60
+
+[[step]]
+offline = true
+
+[[step]]
+offline = [443, 8443]
+
+[[step]]
+offline = false
+
+[[step]]
+reboot = true
+timeout = 900
+
+[[step]]
+reboot = "systemctl reboot"
+
+[[step]]
+pull = "/home/tester/.local/share/example-app/notes.db"
+to = "build/out/"
+timeout = 120
+
+[[step]]
+exec = "example-app --check"
+rc = 3
+soft = true

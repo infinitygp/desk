@@ -1,0 +1,23 @@
+# A guest without a desktop whose web pages the browser of a second machine opens: commands go to
+# the guest under test, the pages and the input to the browser machine.
+image = "openwrt-25.12"
+browser = "fedora-44-gnome"
+
+[[step]]
+exec = "ubus call system board"
+output = "OpenWrt"
+
+[[step]]
+open = "http://{guest:80}/cgi-bin/luci"
+timeout = 60
+
+[[step]]
+set_text = "Username"
+text = "root"
+
+[[step]]
+key = "Return"
+
+[[step]]
+expect = "Status"
+timeout = 30
