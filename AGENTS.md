@@ -42,14 +42,15 @@ is what the agents that *use* desk read. This file is for changing desk itself.
 ```bash
 /usr/bin/python3 -m unittest discover -s tests -t .   # no VM, a second; uses a home of its own
 ruff check desk scripts tests                         # lint, with the rules ruff.toml chooses
+mypy desk                                             # types, in the modules mypy.ini does not list yet
 bin/desk doctor                                       # what this host has
 bin/desk selftest fedora-44-gnome --reboot            # the harness end to end, ~1 min
 bin/desk selftest windows-11 --reboot                 # the Windows paths (agent, UI Automation), 3 min of calm
 ```
 
-Run the unit tests and ruff after every change, and the selftest of an image of each kind the change
-touches (`desk image list` shows which are built here; `desk maintain --only NAME` builds, warms
-and tests one that is missing, 10-25 minutes). Unit tests cover what can be decided without a
+Run the unit tests, ruff and mypy after every change, and the selftest of an image of each kind the
+change touches (`desk image list` shows which are built here; `desk maintain --only NAME` builds,
+warms and tests one that is missing, 10-25 minutes). Unit tests cover what can be decided without a
 guest; whatever talks to one is tried in one before it is committed:
 
 - A change to a command: start a run (`bin/desk up IMAGE --label "desk check"`), use the command
@@ -131,7 +132,7 @@ A release is the single file `desk.pyz`; hosts that only use desk download it an
    leaves out the new tag and so prints the same). Choose the version from them: `vX.Y.Z`, minor
    for new commands or behaviour and for any breaking change, patch for fixes. The tag is the only
    place the version lives.
-2. On this host: ruff and the unit tests ("Checks"), then the build as the workflow runs it,
+2. On this host: ruff, mypy and the unit tests ("Checks"), then the build as the workflow runs it,
    `/usr/bin/python3 scripts/build.py --version vX.Y.Z --output ~/.cache/desk-release/desk.pyz`,
    and `~/.cache/desk-release/desk.pyz --version`.
 3. Selftest with that file one built image of each kind `desk image list` shows here (a Linux
@@ -144,7 +145,7 @@ A release is the single file `desk.pyz`; hosts that only use desk download it an
    `~/.local/bin/desk`, run `desk install` and `desk doctor` there (the procedure of "A host of
    the other kind", with the file instead of the tree).
 5. `git tag vX.Y.Z && git push origin main vX.Y.Z`; the tag starts `.github/workflows/release.yml`
-   (Fedora 44 container: ruff, unit tests, build, the notes, `gh release create` with them). Watch it:
+   (Fedora 44 container: ruff, mypy, unit tests, build, the notes, `gh release create` with them). Watch it:
    `gh run watch --repo infinitygp/desk $(gh run list --repo infinitygp/desk --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')`.
 6. Check the release: `gh release view vX.Y.Z --repo infinitygp/desk` lists `desk.pyz` and shows
    the notes of step 1, and `desk update` of an installed release (a copy in
