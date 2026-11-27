@@ -127,13 +127,19 @@ A release is the single file `desk.pyz`; hosts that only use desk download it an
 2. On this host: ruff and the unit tests ("Checks"), then the build as the workflow runs it,
    `/usr/bin/python3 scripts/build.py --version vX.Y.Z --output ~/.cache/desk-release/desk.pyz`,
    and `~/.cache/desk-release/desk.pyz --version`.
-3. Try that file where no checkout is: push it into a run of `fedora-44-gnome`, put it at
+3. Selftest with that file one built image of each kind `desk image list` shows here (a Linux
+   desktop, `windows-11`, `openwrt-*`), one after the other:
+   `~/.cache/desk-release/desk.pyz selftest IMAGE --reboot`. A selftest that fails (exit 1) stops
+   the chain before the tag; one that could not run (exit 2, a warm state another run holds, say)
+   is no pass either and runs again once the cause is gone. A kind with no image built here goes
+   into the release's result as not checked.
+4. Try that file where no checkout is: push it into a run of `fedora-44-gnome`, put it at
    `~/.local/bin/desk`, run `desk install` and `desk doctor` there (the procedure of "A host of
    the other kind", with the file instead of the tree).
-4. `git tag vX.Y.Z && git push origin main vX.Y.Z`; the tag starts `.github/workflows/release.yml`
+5. `git tag vX.Y.Z && git push origin main vX.Y.Z`; the tag starts `.github/workflows/release.yml`
    (Fedora 44 container: ruff, unit tests, build, `gh release create`). Watch it:
    `gh run watch --repo infinitygp/desk $(gh run list --repo infinitygp/desk --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')`.
-5. Check the release: `gh release view vX.Y.Z --repo infinitygp/desk` lists `desk.pyz`, and
+6. Check the release: `gh release view vX.Y.Z --repo infinitygp/desk` lists `desk.pyz`, and
    `desk update` of an installed release (a copy in `~/.cache/desk-release/`, run with its own
    `HOME`) reaches the new version. Remove `~/.cache/desk-release` afterwards.
 
