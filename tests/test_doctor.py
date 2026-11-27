@@ -68,7 +68,9 @@ class QemuDevices(unittest.TestCase):
                     self.assertFalse(doctor.USB_HOST.present())
 
     def test_only_usb_missing_is_optional_and_names_install_packages(self):
-        present = lambda: True
+        def present():
+            return True
+
         with mock.patch.object(doctor, "_qemu_devices", return_value='name "qemu-xhci"\n'), \
              mock.patch.object(doctor, "RUNS", [replace(n, present=present) for n in doctor.RUNS]), \
              mock.patch.object(doctor, "BUILDS", [replace(n, present=present) for n in doctor.BUILDS]), \

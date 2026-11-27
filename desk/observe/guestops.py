@@ -48,7 +48,7 @@ def request_script(op: str, params: dict, digest: str | None = None, secret: boo
     secret comes on its standard input: this script is the guest process's command line, which
     every process listing and Process Monitor log shows."""
     payload = base64.b64encode(json.dumps({"op": op, **params}).encode()).decode()
-    return ((f"$deskSecret = [Console]::In.ReadLine()\n" if secret else "")
+    return (("$deskSecret = [Console]::In.ReadLine()\n" if secret else "")
             + f"$h = '{GUEST_HELPER}'\n"
             f"if (-not (Test-Path -LiteralPath $h) -or (Get-FileHash -LiteralPath $h -Algorithm SHA256).Hash "
             f"-ne '{digest or helper_sha256()}') {{ New-Item -ItemType Directory -Force -Path '{ROOT}' | Out-Null; "

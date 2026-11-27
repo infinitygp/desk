@@ -85,7 +85,7 @@ class Release(unittest.TestCase):
         home = self.home()
         r = self.desk(self.pyz, "--version", home=home)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(f"desk v9.9.9-test (release ", r.stdout)
+        self.assertIn("desk v9.9.9-test (release ", r.stdout)
         self.assertIn(str(self.pyz), r.stdout)
         [unpacked] = (home / ".cache" / "desk").iterdir()
         self.assertTrue(os.access(unpacked / "images/desktops/gnome/provision.sh", os.X_OK))

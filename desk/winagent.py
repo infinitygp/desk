@@ -155,7 +155,7 @@ def request(run, timeout: float = 60, **req) -> dict:
             break
         except (AgentGone, AgentBusy):
             if time.monotonic() > deadline:
-                raise first
+                raise first from None
             time.sleep(1)
     if "id" in req and not pong.get("ids"):
         # An older agent knows no ids and may have done the action before the connection was lost.

@@ -518,13 +518,13 @@ def stop_many(run, refs: list[str | None], force: bool = False, keep_guest: bool
                         ": another desk command is stopping it" if s.state == "stopping" else " (desk observe list)"))
                 held.enter_context(store.operation(s.id))
                 ended.append((i, *_end_capture(store, guest, host, s.id, live, force, reason)))
-            except Exception as e:  # one session's storage failure must not leave the others capturing
+            except Exception as e:  # noqa: BLE001 - one session's storage failure must not leave the others capturing
                 results[i] = e if isinstance(e, DeskError) else ObserveError(f"stopping observation: {e}")
         # Pass 2: convert, copy, check, clean up.
         for i, s, before, gone in ended:
             try:
                 results[i] = (s, _finish(run, store, guest, host, s, before, gone, live, keep_guest))
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - nor keep the others from being collected
                 results[i] = e if isinstance(e, DeskError) else ObserveError(f"collecting observation {s.id}: {e}")
     return [results[i] for i in range(len(refs))]
 
@@ -724,7 +724,7 @@ def collect_all(run, reason: str, guest: Guest | None = None, host: Host | None 
             elif done[1]:
                 warnings.append(f"observation {done[0].name()} ({done[0].provider}): " + "; ".join(done[1]))
         return warnings
-    except Exception as e:  # includes storage failures while saving the failure itself
+    except Exception as e:  # noqa: BLE001 - includes storage failures while saving the failure itself
         return [f"observation sessions not collected: {type(e).__name__}: {e}"]
 
 
@@ -822,25 +822,25 @@ def snapshot_restored(run, snapdir: Path, name: str) -> list[str]:
             try:
                 if tool.get("forwarded"):
                     host.unforward(tool["port"], pid=tool.get("forward_pid"))
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - every cleanup is tried; the failures are raised together below
                 cleanup_errors.append(f"removing pre-restore forward {sid}: {e}")
             try:
                 if tool.get("password_file"):
                     Path(tool["password_file"]).unlink(missing_ok=True)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - every cleanup is tried
                 cleanup_errors.append(f"removing pre-restore password {sid}: {e}")
         guest = guest_for(run) if endpoints else None
         for s in endpoints:
             cleaned = True
             try:
                 _end_watchdog(guest, s)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - every cleanup is tried
                 cleaned = False
                 s.error += f"; stopping restored watchdog failed: {e}"
                 cleanup_errors.append(s.error)
             try:
                 PROVIDERS[s.provider].stop(guest, s, host, force=True)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - every cleanup is tried
                 cleaned = False
                 s.error += f"; stopping restored owned server failed: {e}"
                 cleanup_errors.append(s.error)

@@ -151,7 +151,7 @@ def _windows(run, spec: ImageSpec, resolution, scale, monitor):
         if r.returncode != 0:
             # Not worth the reboot: the scale would stay as it is.
             why = " ".join(r.stderr.decode(errors="replace").split())
-            raise DeskError(f"Windows did not take scale {scale} %: {why[-300:]}")
+            raise DeskError(f"Windows did not take scale {scale} %: {why[-300:]}") from None
         print(
             f"[desk] {e}; rebooting Windows to sign in again at {scale} %",
             file=sys.stderr,

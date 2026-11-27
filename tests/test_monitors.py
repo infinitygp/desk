@@ -69,7 +69,7 @@ class TakenOrRefused(unittest.TestCase):
         for after, error in ((outputs("2", 1.25), None), (outputs("1", 1.25), "runs at 1280x800 instead of 1920x1080"),
                              (outputs("2", 1.0), "runs at scale 1.0 instead of 1.25")):
             answers = iter([outputs("1", 1.0), "", after, ""])
-            with self.subTest(error=error), mock.patch("desk.monitors._user", side_effect=lambda *a: next(answers)), \
+            with self.subTest(error=error), mock.patch("desk.monitors._user", side_effect=answers), \
                     mock.patch("desk.monitors.time.sleep"), \
                     mock.patch("desk.monitors._settled", side_effect=lambda state, *_: state()):
                 if error:

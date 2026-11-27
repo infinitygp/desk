@@ -36,12 +36,13 @@ is what the agents that *use* desk read. This file is for changing desk itself.
 
 ```bash
 /usr/bin/python3 -m unittest discover -s tests -t .   # no VM, a second; uses a home of its own
+ruff check desk scripts tests                         # lint, with the rules ruff.toml chooses
 bin/desk doctor                                       # what this host has
 bin/desk selftest fedora-44-gnome --reboot            # the harness end to end, ~1 min
 bin/desk selftest windows-11 --reboot                 # the Windows paths (agent, UI Automation), 3 min of calm
 ```
 
-Run the unit tests after every change, and the selftest of an image of each kind the change
+Run the unit tests and ruff after every change, and the selftest of an image of each kind the change
 touches (`desk image list` shows which are built here; `desk maintain --only NAME` builds, warms
 and tests one that is missing, 10-25 minutes). Unit tests cover what can be decided without a
 guest; whatever talks to one is tried in one before it is committed:

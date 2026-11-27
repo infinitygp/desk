@@ -542,7 +542,7 @@ class ProcMonLife(unittest.TestCase):
     def test_the_watchdog_ending_it_at_its_limit_is_told_and_collected(self):
         s = self.start(duration=5)
         out = s.watchdog["out"]
-        for p in self.guest.running("Procmon64.exe"):
+        for _ in self.guest.running("Procmon64.exe"):
             self.guest.tools["procmon64.exe"](self.guest, ["/Terminate"])
         self.guest.disk[out] = json.dumps({"state": "done", "reason": "size", "stop": [{"rc": 0}]}).encode()
         listed = observe.listing(self.run, guest=self.guest)
