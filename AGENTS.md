@@ -121,9 +121,11 @@ bin/desk -r host exec --timeout 3000 -- 'cd ~/desk && bin/desk image add openwrt
 A release is the single file `desk.pyz`; hosts that only use desk download it and update it with
 `desk update` (README, "Installing"). The chain, run whole when a release is asked for:
 
-1. Choose the version from what changed since the last tag (`git log $(git describe --tags --abbrev=0)..`):
-   `vX.Y.Z`, minor for new commands or behaviour, patch for fixes. The tag is the only place the
-   version lives.
+1. Read the notes the release will carry, `/usr/bin/python3 scripts/notes.py`: the subjects
+   since the last tag, breaking changes first (the workflow runs it with `--version vX.Y.Z`, which
+   leaves out the new tag and so prints the same). Choose the version from them: `vX.Y.Z`, minor
+   for new commands or behaviour and for any breaking change, patch for fixes. The tag is the only
+   place the version lives.
 2. On this host: ruff and the unit tests ("Checks"), then the build as the workflow runs it,
    `/usr/bin/python3 scripts/build.py --version vX.Y.Z --output ~/.cache/desk-release/desk.pyz`,
    and `~/.cache/desk-release/desk.pyz --version`.
@@ -137,11 +139,12 @@ A release is the single file `desk.pyz`; hosts that only use desk download it an
    `~/.local/bin/desk`, run `desk install` and `desk doctor` there (the procedure of "A host of
    the other kind", with the file instead of the tree).
 5. `git tag vX.Y.Z && git push origin main vX.Y.Z`; the tag starts `.github/workflows/release.yml`
-   (Fedora 44 container: ruff, unit tests, build, `gh release create`). Watch it:
+   (Fedora 44 container: ruff, unit tests, build, the notes, `gh release create` with them). Watch it:
    `gh run watch --repo infinitygp/desk $(gh run list --repo infinitygp/desk --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')`.
-6. Check the release: `gh release view vX.Y.Z --repo infinitygp/desk` lists `desk.pyz`, and
-   `desk update` of an installed release (a copy in `~/.cache/desk-release/`, run with its own
-   `HOME`) reaches the new version. Remove `~/.cache/desk-release` afterwards.
+6. Check the release: `gh release view vX.Y.Z --repo infinitygp/desk` lists `desk.pyz` and shows
+   the notes of step 1, and `desk update` of an installed release (a copy in
+   `~/.cache/desk-release/`, run with its own `HOME`) reaches the new version. Remove
+   `~/.cache/desk-release` afterwards.
 
 ## Working next to others
 
@@ -154,4 +157,8 @@ A release is the single file `desk.pyz`; hosts that only use desk download it an
 ## Commits
 
 One per fix, a single line `type: what is different now` in the words of the README and `docs/`,
-no body. The tests of a fix go into its commit; run the suite before committing, not after.
+no body. The subjects since the last tag are the notes of the next release (`scripts/notes.py`). A
+commit after which a scenario or a command line that worked before has to be written differently
+(a key or an option renamed or removed, a value read another way) has `!` after its type,
+`feat!: ...`, and says what to write instead; the notes list it under "Breaking changes", first.
+The tests of a fix go into its commit; run the suite before committing, not after.

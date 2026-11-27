@@ -34,7 +34,14 @@ jobs:
       - name: Build
         run: /usr/bin/python3 scripts/build.py --version "$GITHUB_REF_NAME" --output dist/desk.pyz
 
+      # The commit subjects since the previous tag; commits go straight to main, so the pull
+      # requests --generate-notes reads do not exist.
+      - name: Notes
+        run: |
+          /usr/bin/python3 scripts/notes.py --version "$GITHUB_REF_NAME" > dist/notes.md
+          cat dist/notes.md
+
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/desk.pyz --repo "$GITHUB_REPOSITORY" --title "desk $GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/desk.pyz --repo "$GITHUB_REPOSITORY" --title "desk $GITHUB_REF_NAME" --notes-file dist/notes.md

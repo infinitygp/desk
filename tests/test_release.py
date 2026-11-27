@@ -270,5 +270,92 @@ class Unpack(unittest.TestCase):
             self.assertEqual(list(cache.iterdir()), [])
 
 
+class Notes(unittest.TestCase):
+    """The notes of a release, from a repository of their own."""
+
+    def setUp(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("notes", ROOT / "scripts" / "notes.py")
+        self.notes = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.notes)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name) / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q")
+
+    def git(self, *args: str, cwd: Path | None = None):
+        # Not the host's git settings (signing, hooks), and an identity where there is none (CI).
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "test@example.org",
+               "GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.org"}
+        subprocess.run(["git", "-C", str(cwd or self.repo), *args], check=True, capture_output=True, env=env)
+
+    def commit(self, *subjects: str):
+        for subject in subjects:
+            self.git("commit", "-q", "--allow-empty", "-m", subject)
+
+    def test_breaking_changes_first_and_every_commit_once(self):
+        self.commit("feat: the first command")
+        self.git("tag", "v0.1.0")
+        self.commit("fix: a step that times out says which", "docs: the scenario format")
+        self.git("switch", "-q", "-c", "side")
+        self.commit("feat!: the option --old is --new now", "fix: an @ref in a <pre> is found")
+        self.git("switch", "-q", "-")
+        self.git("merge", "-q", "--no-ff", "-m", "Merge branch 'side'", "side")
+        self.commit("feat: a new command", "a subject without a type", "fix!: a key is refused where it was ignored")
+        self.assertEqual(self.notes.notes(self.repo), """Changes since v0.1.0.
+
+## Breaking changes
+
+- the option --old is --new now
+- a key is refused where it was ignored
+
+## New
+
+- a new command
+
+## Fixes
+
+- a step that times out says which
+- an `@ref` in a `<pre>` is found
+
+## Other changes
+
+- docs: the scenario format
+- a subject without a type
+""")
+
+    def test_the_tag_of_the_release_itself_is_not_its_base(self):
+        self.commit("feat: the first command")
+        self.git("tag", "v0.1.0")
+        self.commit("fix: a step that times out says which")
+        before = self.notes.notes(self.repo, "v0.2.0")
+        self.assertIn("Changes since v0.1.0.", before)
+        self.git("tag", "v0.2.0")
+        self.assertEqual(self.notes.notes(self.repo, "v0.2.0"), before)  # as the workflow sees it
+        self.assertEqual(self.notes.notes(self.repo), "Nothing changed since v0.2.0.\n")
+        self.assertEqual(self.notes.notes(self.repo, "v0.2.1"), "Nothing changed since v0.2.0.\n")
+
+    def test_without_an_earlier_tag_the_whole_history(self):
+        self.commit("feat: the first command", "fix: a step that times out says which")
+        whole = "The first release: every change so far.\n\n## New\n\n- the first command\n\n## Fixes\n\n" \
+                "- a step that times out says which\n"
+        self.assertEqual(self.notes.notes(self.repo), whole)
+        self.git("tag", "v0.1.0")
+        self.assertEqual(self.notes.notes(self.repo, "v0.1.0"), whole)
+
+    def test_a_shallow_clone_is_refused_rather_than_read_as_the_first_release(self):
+        self.commit("feat: the first command")
+        self.git("tag", "v0.1.0")
+        self.commit("fix: a step that times out says which")
+        shallow = self.repo.parent / "shallow"
+        self.git("clone", "-q", "--depth", "1", f"file://{self.repo}", str(shallow), cwd=self.repo.parent)
+        with self.assertRaises(SystemExit) as e:
+            self.notes.notes(shallow, "v0.2.0")
+        self.assertIn("fetch-depth: 0", str(e.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

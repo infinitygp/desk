@@ -138,7 +138,7 @@ the scenario format, the pitfalls. The files in `docs/` say how desk is built an
 ```text
 bin/desk             entry point of a checkout (the system's python3 with the distribution's libvirt bindings)
 scripts/             build.py makes desk.pyz, the release; pyz_main.py is its entry point;
-                     observe_windows_ci.py the desk observe checks on a Windows runner
+                     notes.py the release notes; observe_windows_ci.py the desk observe checks on a Windows runner
 skill/               agent skill: SKILL.md, and a file per task it points to
 docs/                how desk is built and why, a file per topic (see Documentation)
 desk/                harness code (guest_a11y.py runs inside the guest)
