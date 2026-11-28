@@ -1128,7 +1128,7 @@ def _wait(run, spec, steps: Steps, step: dict, capture=None) -> None:
         time.sleep(float(step["wait"]))
 
 
-# Exactly one per step; the value is the action's argument.
+# Exactly one per step; the value is the action's argument. Taken here, after the last declaration.
 ACTIONS = set(DECLARED)
 
 
