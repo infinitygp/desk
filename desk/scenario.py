@@ -13,38 +13,22 @@ import sys
 import tempfile
 import time
 import tomllib
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import UTC
 from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any
 
 from . import a11y, browser, clock, disks, display, evidence, guest, hubs, monitors, record, runs, usb, usbvfiod, winagent
 from .config import DeskError, NotDone, blocks, derived_from, load_image, parse_name
 from .steps import Steps
 
-# Exactly one per step; the value is the action's argument.
-ACTIONS = {"root", "exec", "gui", "focus", "click", "type", "key", "expect", "expect_absent", "shot",
-           "reboot", "wait", "clock", "disk_add", "disk_rm", "console_errors", "prepare", "open", "viewport",
-           "observe_start", "observe_stop", "mark", "set_text", "move", "drag", "scroll", "press", "release", "win",
-           "pull", "offline", "usb_add", "usb_rm", "host", "display"}
+# What a step takes besides its action (ACTIONS, declared with the functions that do them).
 OPTIONS = {"role", "exact", "timeout", "output", "rc", "name", "soft", "env", "step", "until", "anywhere", "browser",
            "button", "window", "state", "visible", "text", "double", "to", "save", "at", "hubs", "only"}
 # What every step takes besides its action: a name, soft, and only (the images it is for).
 COMMON = {"name", "soft", "only"}
-# The options each action reads, besides COMMON; any other would be ignored without a word.
-READS = {
-    "root": {"timeout", "output", "rc", "until"}, "exec": {"timeout", "output", "rc", "until"},
-    "gui": {"env", "rc", "output", "timeout", "until"}, "type": {"anywhere"},
-    "click": {"role", "exact", "timeout", "button", "window", "double"},
-    "set_text": {"text", "role", "exact", "timeout", "window"}, "pull": {"to", "timeout"},
-    # By name; a point [x, y] takes none of these (load says so), press takes button either way.
-    "move": {"role", "exact", "timeout", "window"}, "drag": {"role", "exact", "timeout", "window"},
-    "press": {"role", "exact", "timeout", "window", "button"}, "release": {"role", "exact", "timeout", "window"},
-    "expect": {"role", "exact", "timeout", "window", "state", "visible"},
-    "expect_absent": {"role", "exact", "timeout", "window"},
-    "reboot": {"timeout"}, "wait": {"timeout"}, "clock": {"step", "timeout"}, "disk_rm": {"timeout"},
-    "open": {"timeout", "browser"}, "viewport": {"browser"}, "usb_add": {"timeout", "at", "hubs"},
-    "host": {"timeout", "rc", "output", "env", "until", "save"},
-}
 # {NAME} in a step: the stdout a host step before it kept with save = "NAME".
 SAVED = re.compile(r"\{([A-Z][A-Z0-9_]*)\}")
 
@@ -105,45 +89,13 @@ def _display_options(v) -> dict:
     return args
 
 
-# What each action and option takes, as (check, description).
+# What each option takes, as (check, description).
 VALUES = {
-    **{a: (_text, "a text") for a in ("root", "exec", "focus", "type", "expect", "expect_absent", "shot",
-                                      "clock", "disk_add", "disk_rm", "mark", "set_text")},
-    "click": (lambda v: _text(v) or _pixels(v, 2), "a name, or [x, y] in screen pixels"),
-    "display": (lambda v: isinstance(v, dict), "a table of monitor settings"),
-    "win": (_text, "what follows desk win, e.g. \"taskbar --align left\""),
-    "pull": (_text, "a file in the guest"),
-    "usb_add": (lambda v: _text(v) and usb.is_query(v), f"a USB device, {usb.QUERY}"),
-    "usb_rm": (lambda v: _text(v) and (usb.is_query(v) or hubs.AT.fullmatch(v) is not None),
-               f"a USB device, {usb.QUERY}, or at:PORTPATH"),
     "at": (lambda v: _text(v) and _valid(hubs.parse_path, v), "a port path like 5.1.4"),
     "hubs": (lambda v: isinstance(v, list) and bool(v) and all(_text(x) for x in v)
              and _valid(hubs.parse_hubs, v), f"a list of hubs, {hubs.HUB_FORMAT}"),
-    "offline": (lambda v: isinstance(v, bool) or (isinstance(v, list) and bool(v) and all(
-        isinstance(p, int) and not isinstance(p, bool) and 0 < p < 65536 for p in v)),
-                "true (every outgoing connection but DNS refused), a list of ports ([443]) or false"),
     "to": (_text, "a folder (ending in /) or file on the host, relative to where [build] runs"),
-    "move": (lambda v: _text(v) or _pixels(v, 2), "an element's name, or [x, y] in screen pixels"),
-    "drag": (lambda v: _pixels(v, 4) or (isinstance(v, list) and len(v) == 2 and all(_text(x) for x in v)),
-             "[x1, y1, x2, y2] in screen pixels or [\"from name\", \"to name\"]"),
-    "press": (lambda v: _text(v) or _pixels(v, 2), "an element's name, or [x, y] in screen pixels"),
-    "release": (lambda v: v is True or _text(v) or _pixels(v, 2),
-                "true (where the pointer is), an element's name or [x, y]"),
-    "scroll": (lambda v: _pixels(v[:2], 2) and len(v) == 3 and _number(v[2]) and isinstance(v[2], int) and v[2] != 0
-               if isinstance(v, list) else False, "[x, y, notches] (positive: down)"),
     "text": (lambda v: isinstance(v, str), "a text (\"\" empties the field)"),
-    "observe_start": (_text, "the label of an [[observe]] table"),
-    "observe_stop": (lambda v: v is True or _text(v), "true (every open session) or an [[observe]] label"),
-    "gui": (_texts, "a command line or a list of arguments"),
-    "key": (_texts, "a key combo or a list of them"),
-    "reboot": (lambda v: v is True or _text(v), "true or the command that reboots"),
-    "prepare": (lambda v: v is True or _text(v), "true or the name of a prepare step"),
-    "wait": (lambda v: v is True or (_number(v) and v > 0), "true (until the screen is still) or seconds"),
-    "console_errors": (lambda v: v == "reset" or (isinstance(v, int) and not isinstance(v, bool) and v >= 0),
-                       "a count, e.g. 0, or \"reset\" (the count starts here)"),
-    "open": (lambda v: _text(v) and browser.address(v), "a path on the site shown (/system) or a whole address"),
-    "viewport": (lambda v: isinstance(v, str) and (v == "reset" or re.fullmatch(r"[1-9]\d*x[1-9]\d*", v)),
-                 "WIDTHxHEIGHT (390x700) or reset"),
     "role": (_text, "a text"), "output": (_text, "a text"), "name": (_text, "a text"), "step": (_text, "a text"),
     "window": (_text, "a text"),
     "state": (lambda v: (_text(v) and v in a11y.STATES) or (isinstance(v, list) and bool(v) and set(v) <= a11y.STATES
@@ -157,13 +109,36 @@ VALUES = {
        for o in ("exact", "soft", "until", "anywhere", "double", "visible")},
     "env": (lambda v: isinstance(v, dict) and all(isinstance(x, (str, int, float)) for x in v.values()),
             "a table like {NAME = \"value\"}"),
-    "host": (lambda v: isinstance(v, list) and bool(v) and all(_text(x) for x in v),
-             "a program and its arguments, [\"program\", \"arg\"] (no shell)"),
     "save": (lambda v: isinstance(v, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", v) is not None,
              "a NAME in capitals, used as {NAME} by later steps"),
     "only": (lambda v: isinstance(v, list) and bool(v) and all(_text(x) for x in v),
              "a list of images or their blocks, e.g. [\"kde\"], [\"fedora\"] or [\"arch\", \"fedora-44-gnome\"]"),
 }
+
+
+@dataclass(frozen=True)
+class Action:
+    """A step's action, declared with @_action on the function that does it: what its value must be
+    (check, and takes, the words desk scenario check says it with), the options it reads besides
+    COMMON (any other would be ignored without a word), and does(run, spec, steps, step, capture),
+    which gives the step's detail (None: it has none)."""
+    check: Callable[[Any], bool]
+    takes: str
+    reads: frozenset[str]
+    does: Callable[..., str | None]
+
+
+DECLARED: dict[str, Action] = {}
+
+
+def _action(name: str, check: Callable[[Any], bool], takes: str, reads: Iterable[str] = ()):
+    def declare(does):
+        assert name not in DECLARED, f"action {name} is declared twice"
+        DECLARED[name] = Action(check, takes, frozenset(reads), does)
+        return does
+    return declare
+
+
 # What an [[observe]] table takes: a session started before the first step (start = "before") or
 # by an observe_start step (start = "step"), stopped by an observe_stop step or when the run ends.
 OBSERVE_KEYS = {"provider", "label", "start", "duration", "max_mb", "process", "options"}
@@ -303,13 +278,14 @@ def load(path: Path) -> dict:
         if action == "gui" and not {"rc", "output"} & set(step) and {"timeout", "until"} & set(step):
             raise DeskError(f"{path}: step {i}: a gui step waits for the program only with rc or output, "
                             "and timeout and until go with them")
-        unread = set(step) - {action} - COMMON - READS.get(action, set())
+        reads = DECLARED[action].reads
+        unread = set(step) - {action} - COMMON - reads
         if unread:
-            takes = sorted(READS.get(action, set()) | COMMON)
+            takes = sorted(reads | COMMON)
             raise DeskError(f"{path}: step {i}: {action} does not use {', '.join(sorted(unread))} "
                             f"(it takes {', '.join(takes)})")
         for key, value in step.items():
-            check, takes = VALUES[key]
+            check, takes = (DECLARED[key].check, DECLARED[key].takes) if key in DECLARED else VALUES[key]
             if isinstance(value, str) and SAVED.search(value):
                 continue  # known only when the step runs, where what reads it checks it
             if not check(value):
@@ -507,11 +483,16 @@ def _observe_start(run, label: str, table: dict):
         raise observe.ObserveError(f"starting observation {label}: {e}") from e
 
 
-def _observe_step(run, steps: Steps, action: str, value) -> str:
+@_action("observe_start", _text, "the label of an [[observe]] table")
+@_action("observe_stop", lambda v: v is True or _text(v), "true (every open session) or an [[observe]] label")
+@_action("mark", _text, "a text")
+def _observe_step(run, spec, steps: Steps, step: dict, capture=None) -> str:
     """observe_start, observe_stop and mark. Whatever goes wrong is desk's (exit 2): a capture
     that could not be made says nothing about the product."""
     from . import observe
 
+    action, _ = describe(step)
+    value = step[action]
     try:
         if action == "observe_start":
             s = _observe_start(run, value, steps.observations[value])
@@ -689,7 +670,10 @@ def _shell(run, spec, step: dict, as_root: bool, capture=None) -> str:
     return _checked_command(step, once, lambda r: guest.lost(r, run.ssh_port, user, f"step {command[:60]!r}"), capture)
 
 
-def _host(run, step: dict, saved: dict[str, str], base: Path, capture=None) -> str:
+@_action("host", lambda v: isinstance(v, list) and bool(v) and all(_text(x) for x in v),
+         "a program and its arguments, [\"program\", \"arg\"] (no shell)",
+         {"timeout", "rc", "output", "env", "until", "save"})
+def _host(run, spec, steps: Steps, step: dict, capture=None) -> str:
     """A program on the host, as desk's user and without a shell, checked like an exec step; its
     environment names the run, so a host tool (a device emulator, a power switch) can aim at it."""
     argv = step["host"]
@@ -700,7 +684,7 @@ def _host(run, step: dict, saved: dict[str, str], base: Path, capture=None) -> s
     def once(attempt: float) -> tuple[subprocess.CompletedProcess, bool]:
         stopped = False
         try:
-            r = subprocess.run(argv, capture_output=True, timeout=attempt, env=env, cwd=base)
+            r = subprocess.run(argv, capture_output=True, timeout=attempt, env=env, cwd=steps.base)
         except subprocess.TimeoutExpired as e:
             r, stopped = subprocess.CompletedProcess(argv, 124, e.stdout or b"", e.stderr or b""), True
         except OSError as e:
@@ -711,7 +695,7 @@ def _host(run, step: dict, saved: dict[str, str], base: Path, capture=None) -> s
     shown = _checked_command(step, once, None, capture)
     out = last["r"].stdout.decode(errors="replace").strip()
     if "save" in step:
-        saved[step["save"]] = out[:4096]
+        steps.saved[step["save"]] = out[:4096]
     return f"exit {last['r'].returncode}" + (f": {shown}" if shown else "")
 
 
@@ -889,152 +873,269 @@ def _find(step: dict) -> dict:
             "window": step.get("window")}
 
 
+@_action("root", _text, "a text", {"timeout", "output", "rc", "until"})
+@_action("exec", _text, "a text", {"timeout", "output", "rc", "until"})
+def _command(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    return _shell(run, spec, step, "root" in step, capture)
+
+
+@_action("gui", _texts, "a command line or a list of arguments", {"env", "rc", "output", "timeout", "until"})
+def _gui(run, spec, steps: Steps, step: dict, capture=None) -> str | None:
+    value = step["gui"]
+    if isinstance(value, list):
+        argv = value
+    else:
+        argv = split_windows(value) if spec.family == "windows" else shlex.split(value)
+    env = {k: str(v) for k, v in step.get("env", {}).items()}
+    if {"rc", "output"} & set(step):
+        return _gui_waited(run, spec, step, argv, env, capture)
+    steps.gui(*argv, env=env)
+    return None
+
+
+@_action("focus", _text, "a text")
+def _focus(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    return steps.focus(step["focus"])
+
+
+@_action("click", lambda v: _text(v) or _pixels(v, 2), "a name, or [x, y] in screen pixels",
+         {"role", "exact", "timeout", "button", "window", "double"})
+def _click(run, spec, steps: Steps, step: dict, capture=None) -> None:
+    value = step["click"]
+    if isinstance(value, list):
+        steps.pointer("click", value, step.get("button", "left"), 2 if step.get("double") else 1)
+    else:
+        steps.click(value, step.get("role"), step.get("exact", True), step.get("timeout") or 60,
+                    step.get("button", "left"), step.get("window"), 2 if step.get("double") else 1)
+
+
+# By name; a point [x, y] takes none of these options (load says so), press takes button either way.
+@_action("move", lambda v: _text(v) or _pixels(v, 2), "an element's name, or [x, y] in screen pixels",
+         {"role", "exact", "timeout", "window"})
+@_action("drag", lambda v: _pixels(v, 4) or (isinstance(v, list) and len(v) == 2 and all(_text(x) for x in v)),
+         "[x1, y1, x2, y2] in screen pixels or [\"from name\", \"to name\"]", {"role", "exact", "timeout", "window"})
+@_action("scroll", lambda v: _pixels(v[:2], 2) and len(v) == 3 and _number(v[2]) and isinstance(v[2], int)
+         and v[2] != 0 if isinstance(v, list) else False, "[x, y, notches] (positive: down)")
+def _pointer(run, spec, steps: Steps, step: dict, capture=None) -> None:
+    action, _ = describe(step)
+    steps.pointer(action, step[action], **_find(step))
+
+
+@_action("press", lambda v: _text(v) or _pixels(v, 2), "an element's name, or [x, y] in screen pixels",
+         {"role", "exact", "timeout", "window", "button"})
+def _press(run, spec, steps: Steps, step: dict, capture=None) -> None:
+    steps.press(step["press"], step.get("button", "left"), **_find(step))
+
+
+@_action("release", lambda v: v is True or _text(v) or _pixels(v, 2),
+         "true (where the pointer is), an element's name or [x, y]", {"role", "exact", "timeout", "window"})
+def _release(run, spec, steps: Steps, step: dict, capture=None) -> None:
+    steps.release(step["release"], **_find(step))
+
+
+@_action("win", _text, "what follows desk win, e.g. \"taskbar --align left\"")
+def _win(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    from . import winsettings
+
+    return winsettings.apply(run, spec, winsettings.parse(split_windows(step["win"])))
+
+
+@_action("offline", lambda v: isinstance(v, bool) or (isinstance(v, list) and bool(v) and all(
+    isinstance(p, int) and not isinstance(p, bool) and 0 < p < 65536 for p in v)),
+         "true (every outgoing connection but DNS refused), a list of ports ([443]) or false")
+def _offline(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    from . import offline
+
+    value = step["offline"]
+    return offline.off(run, spec) if value is False else offline.on(run, spec, None if value is True else value)
+
+
+@_action("pull", _text, "a file in the guest", {"to", "timeout"})
+def _pull_step(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    return _pull(run, spec, steps.base, step)
+
+
+@_action("set_text", _text, "a text", {"text", "role", "exact", "timeout", "window"})
+def _set_text(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    return steps.set_text(step["set_text"], step["text"], step.get("role"), step.get("exact", True),
+                          step.get("timeout") or 60, step.get("window"))
+
+
+@_action("type", _text, "a text", {"anywhere"})
+def _type(run, spec, steps: Steps, step: dict, capture=None) -> str | None:
+    value, anywhere = step["type"], step.get("anywhere", False)
+    steps.type(value, anywhere=anywhere)
+    if not anywhere and spec.family == "linux":
+        if not spec.desktop:
+            return "text not checked: a text console has no readable focused field"
+        time.sleep(0.25)
+        return a11y.check_typed_text(run, value)
+    return None
+
+
+@_action("key", _texts, "a key combo or a list of them")
+def _key(run, spec, steps: Steps, step: dict, capture=None) -> None:
+    value = step["key"]
+    steps.key(*([value] if isinstance(value, str) else value))
+
+
+@_action("expect", _text, "a text", {"role", "exact", "timeout", "window", "state", "visible"})
+def _expect(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    states = step.get("state")
+    node = steps.wait_for(step["expect"], step.get("role"), step.get("exact", False), step.get("timeout") or 30,
+                          step.get("window"), [states] if isinstance(states, str) else states)
+    if step.get("visible"):
+        target = a11y.ref_spec(node)
+        x, y = a11y.ensure_visible(run, target)
+        return f"{a11y.called(target)} visible at ({x},{y})"
+    return a11y.format_node(node, indent=False)
+
+
+@_action("expect_absent", _text, "a text", {"role", "exact", "timeout", "window"})
+def _expect_absent(run, spec, steps: Steps, step: dict, capture=None) -> None:
+    # Absent while the page is still loading proves nothing; at least let the screen settle.
+    steps.settle()
+    steps.wait_gone(step["expect_absent"], step.get("role"), step.get("exact", False), step.get("timeout") or 30,
+                    step.get("window"))
+
+
+@_action("shot", _text, "a text")
+def _shot(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    png, _ = display.wait_stable(run.dom(), timeout=3)
+    path = run.next_shot_path(step["shot"])
+    path.write_bytes(png)
+    run.log_event(shot=str(path))
+    return str(path)
+
+
+@_action("reboot", lambda v: v is True or _text(v), "true or the command that reboots", {"timeout"})
+def _reboot(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    # true: an ordinary reboot; a string: the command that reboots (dnf offline reboot -y).
+    value = step["reboot"]
+    took, _ = guest.reboot(run.ssh_port, spec, timeout=step.get("timeout") or 300,
+                           command=value if isinstance(value, str) else None)
+    if run.clock_offset:
+        clock.apply(run)
+    if spec.family != "windows":
+        _copy_artifacts(run, spec, steps.artifacts)
+    return f"back in {took:.0f}s"
+
+
+@_action("prepare", lambda v: v is True or _text(v), "true or the name of a prepare step")
+def _prepare(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    from .steps import run_prepare
+
+    hook = "prepare" if step["prepare"] is True else step["prepare"]
+    run_prepare(spec, run, hook)
+    return f"{hook} done"
+
+
+@_action("open", lambda v: _text(v) and browser.address(v), "a path on the site shown (/system) or a whole address",
+         {"timeout", "browser"})
+def _open(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    # A page that did not load fails the step; one the site sent elsewhere (a login) says so.
+    shown, asked = browser.open_url(run, step["open"], timeout=step.get("timeout") or 30, browser=step.get("browser"))
+    return shown if browser.under(shown, asked) else f"{shown} (opened {asked})"
+
+
+@_action("display", lambda v: isinstance(v, dict), "a table of monitor settings")
+def _display(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    try:
+        return monitors.apply(run, spec, **_display_options(step["display"]))
+    except DeskError as e:
+        raise NotDone(str(e)) from e
+
+
+@_action("viewport", lambda v: isinstance(v, str) and (v == "reset" or re.fullmatch(r"[1-9]\d*x[1-9]\d*", v)),
+         "WIDTHxHEIGHT (390x700) or reset", {"browser"})
+def _viewport(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    return browser.viewport(run, step["viewport"], browser=step.get("browser"))
+
+
+@_action("disk_add", _text, "a text")
+def _disk_add(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    return f"disk {disks.add(run, *disks.parse(step['disk_add']))} plugged in"
+
+
+@_action("usb_add", lambda v: _text(v) and usb.is_query(v), f"a USB device, {usb.QUERY}", {"timeout", "at", "hubs"})
+def _usb_add(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    # A device that is still coming back (re-enumerating, a reset) gets the step's timeout.
+    value, timeout = step["usb_add"], step.get("timeout")
+    usb.wait_present(value, 10 if timeout is None else timeout)
+    d = usb.add(run, value, at=step.get("at"), hub_options=step.get("hubs"))
+    return (f"USB device {d['id']} {d['name']} ({d['bus']}.{d['dev']}) handed to the guest"
+            + (f" at port path {d['at']}" if d.get("at") else ""))
+
+
+@_action("usb_rm", lambda v: _text(v) and (usb.is_query(v) or hubs.AT.fullmatch(v) is not None),
+         f"a USB device, {usb.QUERY}, or at:PORTPATH")
+def _usb_rm(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    d = usb.remove(run, step["usb_rm"])
+    if d.get("tree"):
+        return f"{d['id']} removed" + (f", with {', '.join(d['below'])} below it" if d.get("below") else "")
+    return f"USB device {d['id']} ({d['bus']}.{d['dev']}) back with the host"
+
+
+@_action("disk_rm", _text, "a text", {"timeout"})
+def _disk_rm(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    value = step["disk_rm"]
+    disks.remove(run, value, timeout=step.get("timeout") or 30)
+    return f"disk {value} unplugged"
+
+
+@_action("console_errors", lambda v: v == "reset" or (isinstance(v, int) and not isinstance(v, bool) and v >= 0),
+         "a count, e.g. 0, or \"reset\" (the count starts here)")
+def _console_errors(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    # New errors in the web console since the scenario started or the previous check.
+    value = step["console_errors"]
+    lines = browser.console(run)
+    found, unknown = browser.errors(lines), browser.unlevelled(lines)
+    new, steps.console_seen = found[steps.console_seen:], len(found)
+    maybe, steps.console_unlevelled = unknown[steps.console_unlevelled:], len(unknown)
+    if value == "reset":
+        # Left out, not hidden: the step says how many and which.
+        left = new + maybe
+        return f"{len(left)} console messages before this point left out" + (
+            ": " + " | ".join(left[:3])[:300] if left else "")
+    if len(new) > value:
+        raise StepFailed(f"{len(new)} console errors (at most {value}): " + " | ".join(new[:3])[:300])
+    if maybe:
+        raise browser.Unchecked(f"{len(new)} console errors and {browser.unlevelled_note(len(maybe))}: "
+                                + " | ".join(maybe[:3])[:300])
+    return f"{len(new)} console errors"
+
+
+@_action("clock", _text, "a text", {"step", "timeout"})
+def _clock(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    value = step["clock"]
+    if value == "reset":
+        clock.reset(run)
+    elif step.get("step"):
+        ran = [u for _, started in clock.advance(run, value, step["step"], timeout=step.get("timeout") or 600)
+               for u in started]
+        return f"{clock.describe(run)}; started: {', '.join(ran) or 'nothing'}"[:300]
+    else:
+        clock.set_time(run, value)
+    return clock.describe(run)
+
+
+@_action("wait", lambda v: v is True or (_number(v) and v > 0), "true (until the screen is still) or seconds",
+         {"timeout"})
+def _wait(run, spec, steps: Steps, step: dict, capture=None) -> None:
+    if step["wait"] is True:
+        steps.settle(step.get("timeout") or 10)
+    else:
+        time.sleep(float(step["wait"]))
+
+
+# Exactly one per step; the value is the action's argument.
+ACTIONS = set(DECLARED)
+
+
 def _step(run, spec, steps: Steps, step: dict, capture=None) -> str:
     action, _ = describe(step)
-    value, role, timeout = step[action], step.get("role"), step.get("timeout")
-    if action == "host":
-        return _host(run, step, steps.saved, steps.base, capture)
-    if action in ("root", "exec"):
-        return _shell(run, spec, step, action == "root", capture)
-    if action in ("observe_start", "observe_stop", "mark"):
-        return _observe_step(run, steps, action, value)
-    if action == "gui":
-        if isinstance(value, list):
-            argv = value
-        else:
-            argv = split_windows(value) if spec.family == "windows" else shlex.split(value)
-        env = {k: str(v) for k, v in step.get("env", {}).items()}
-        if {"rc", "output"} & set(step):
-            return _gui_waited(run, spec, step, argv, env, capture)
-        steps.gui(*argv, env=env)
-    elif action == "focus":
-        return steps.focus(value)
-    elif action == "click" and isinstance(value, list):
-        steps.pointer("click", value, step.get("button", "left"), 2 if step.get("double") else 1)
-    elif action == "click":
-        steps.click(value, role, step.get("exact", True), timeout or 60, step.get("button", "left"), step.get("window"),
-                    2 if step.get("double") else 1)
-    elif action in ("move", "drag", "scroll"):
-        steps.pointer(action, value, **_find(step))
-    elif action == "press":
-        steps.press(value, step.get("button", "left"), **_find(step))
-    elif action == "release":
-        steps.release(value, **_find(step))
-    elif action == "win":
-        from . import winsettings
-
-        return winsettings.apply(run, spec, winsettings.parse(split_windows(value)))
-    elif action == "offline":
-        from . import offline
-
-        return offline.off(run, spec) if value is False else offline.on(run, spec, None if value is True else value)
-    elif action == "pull":
-        return _pull(run, spec, steps.base, step)
-    elif action == "set_text":
-        return steps.set_text(value, step["text"], role, step.get("exact", True), timeout or 60, step.get("window"))
-    elif action == "type":
-        anywhere = step.get("anywhere", False)
-        steps.type(value, anywhere=anywhere)
-        if not anywhere and spec.family == "linux":
-            if not spec.desktop:
-                return "text not checked: a text console has no readable focused field"
-            time.sleep(0.25)
-            return a11y.check_typed_text(run, value)
-    elif action == "key":
-        steps.key(*([value] if isinstance(value, str) else value))
-    elif action == "expect":
-        states = step.get("state")
-        node = steps.wait_for(value, role, step.get("exact", False), timeout or 30, step.get("window"),
-                              [states] if isinstance(states, str) else states)
-        if step.get("visible"):
-            target = a11y.ref_spec(node)
-            x, y = a11y.ensure_visible(run, target)
-            return f"{a11y.called(target)} visible at ({x},{y})"
-        return a11y.format_node(node, indent=False)
-    elif action == "expect_absent":
-        # Absent while the page is still loading proves nothing; at least let the screen settle.
-        steps.settle()
-        steps.wait_gone(value, role, step.get("exact", False), timeout or 30, step.get("window"))
-    elif action == "shot":
-        png, _ = display.wait_stable(run.dom(), timeout=3)
-        path = run.next_shot_path(value)
-        path.write_bytes(png)
-        run.log_event(shot=str(path))
-        return str(path)
-    elif action == "reboot":
-        # true: an ordinary reboot; a string: the command that reboots (dnf offline reboot -y).
-        took, _ = guest.reboot(run.ssh_port, spec, timeout=timeout or 300,
-                               command=value if isinstance(value, str) else None)
-        if run.clock_offset:
-            clock.apply(run)
-        if spec.family != "windows":
-            _copy_artifacts(run, spec, steps.artifacts)
-        return f"back in {took:.0f}s"
-    elif action == "prepare":
-        from .steps import run_prepare
-
-        hook = "prepare" if value is True else value
-        run_prepare(spec, run, hook)
-        return f"{hook} done"
-    elif action == "open":
-        # A page that did not load fails the step; one the site sent elsewhere (a login) says so.
-        shown, asked = browser.open_url(run, value, timeout=timeout or 30, browser=step.get("browser"))
-        return shown if browser.under(shown, asked) else f"{shown} (opened {asked})"
-    elif action == "display":
-        try:
-            return monitors.apply(run, spec, **_display_options(value))
-        except DeskError as e:
-            raise NotDone(str(e)) from e
-    elif action == "viewport":
-        return browser.viewport(run, value, browser=step.get("browser"))
-    elif action == "disk_add":
-        return f"disk {disks.add(run, *disks.parse(value))} plugged in"
-    elif action == "usb_add":
-        # A device that is still coming back (re-enumerating, a reset) gets the step's timeout.
-        usb.wait_present(value, 10 if timeout is None else timeout)
-        d = usb.add(run, value, at=step.get("at"), hub_options=step.get("hubs"))
-        return (f"USB device {d['id']} {d['name']} ({d['bus']}.{d['dev']}) handed to the guest"
-                + (f" at port path {d['at']}" if d.get("at") else ""))
-    elif action == "usb_rm":
-        d = usb.remove(run, value)
-        if d.get("tree"):
-            return f"{d['id']} removed" + (f", with {', '.join(d['below'])} below it" if d.get("below") else "")
-        return f"USB device {d['id']} ({d['bus']}.{d['dev']}) back with the host"
-    elif action == "disk_rm":
-        disks.remove(run, value, timeout=timeout or 30)
-        return f"disk {value} unplugged"
-    elif action == "console_errors":
-        # New errors in the web console since the scenario started or the previous check.
-        lines = browser.console(run)
-        found, unknown = browser.errors(lines), browser.unlevelled(lines)
-        new, steps.console_seen = found[steps.console_seen:], len(found)
-        maybe, steps.console_unlevelled = unknown[steps.console_unlevelled:], len(unknown)
-        if value == "reset":
-            # Left out, not hidden: the step says how many and which.
-            left = new + maybe
-            return f"{len(left)} console messages before this point left out" + (
-                ": " + " | ".join(left[:3])[:300] if left else "")
-        if len(new) > value:
-            raise StepFailed(f"{len(new)} console errors (at most {value}): " + " | ".join(new[:3])[:300])
-        if maybe:
-            raise browser.Unchecked(f"{len(new)} console errors and {browser.unlevelled_note(len(maybe))}: "
-                                    + " | ".join(maybe[:3])[:300])
-        return f"{len(new)} console errors"
-    elif action == "clock":
-        if value == "reset":
-            clock.reset(run)
-        elif step.get("step"):
-            ran = [u for _, started in clock.advance(run, value, step["step"], timeout=timeout or 600) for u in started]
-            return f"{clock.describe(run)}; started: {', '.join(ran) or 'nothing'}"[:300]
-        else:
-            clock.set_time(run, value)
-        return clock.describe(run)
-    elif action == "wait":
-        if value is True:
-            steps.settle(timeout or 10)
-        else:
-            time.sleep(float(value))
-    return ""
+    said = DECLARED[action].does(run, spec, steps, step, capture)
+    return "" if said is None else said
 
 
 def run_scenario(path: Path, keep: bool = False, image: str | None = None, no_build: bool = False,
