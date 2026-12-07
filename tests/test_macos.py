@@ -1,0 +1,605 @@
+import os
+import subprocess
+import tempfile
+import time
+import unittest
+import xml.etree.ElementTree as ET
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from desk import calm, cli, config, disks, doctor, evidence, guest, images, macos, maintain, runs, snapshot, usb
+from desk.config import DeskError, load_image
+from desk.virt import QEMU_NS, prepare_domain_xml
+
+IMAGES = Path(os.environ["XDG_CONFIG_HOME"]) / "desk" / "images"
+# Not Apple's key: what the tests carry in its place.
+KEY = "not-the-smc-key"
+ARGS = ["-cpu", "Skylake-Client-noTSX-IBRS,kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on,check",
+        "-global", "ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off", "-global", "ICH9-LPC.disable_s3=1",
+        "-device", f"isa-applesmc,osk={KEY}", "-smbios", "type=2", "-smbios", "type=16,error_correction=3"]
+LOG = f"""reims-ctl 2026-12-06.52b2a7a started mac at 2026-12-07 03:01:37 +0100
+#!/bin/sh
+# the command
+export REIMS_VGPU_LOG=info
+exec /opt/reims/bin/qemu-system-x86_64 \\
+  -name mac \\
+  -machine 'q35,sata=off,memory-backend=ram' \\
+  -accel kvm \\
+  -cpu '{ARGS[1]}' \\
+  -nodefaults \\
+  -global '{ARGS[3]}' \\
+  -global '{ARGS[5]}' \\
+  -device 'pcie-root-port,bus=pcie.0,addr=0x1' \\
+  -device '{ARGS[7]}' \\
+  -smbios '{ARGS[9]}' \\
+  -smbios '{ARGS[11]}' \\
+  -device 'vmware-svga,id=gfx,bus=pcie.0,addr=0x4' \\
+  -display none
+----
+2026-12-07T02:01:46.492342Z qemu-system-x86_64: warning: host doesn't support requested feature
+"""
+FIRMWARE = ("<os><type arch='x86_64' machine='pc-q35-11.2'>hvm</type>"
+            "<loader readonly='yes' type='pflash' format='qcow2'>/fw/OVMF_CODE_4M.qcow2</loader>"
+            "<nvram template='{vars}' templateFormat='qcow2' format='qcow2'>/x/VARS.qcow2</nvram>"
+            "<boot dev='hd'/></os>")
+RUN_ARGS = dict(name="desk-r1", disk=Path("/runs/r1/disk.qcow2"), nvram=Path("/runs/r1/VARS.qcow2"), ssh_port=40000,
+                console_log=Path("/runs/r1/console.log"), memory_mib=8192, vcpus=4, vnc_password="pw",
+                emulator="/new/qemu-system-x86_64", boot_disk=Path("/runs/r1/opencore.qcow2"))
+
+
+def macos_image(test) -> config.ImageSpec:
+    f = IMAGES / "macos-26.toml"
+    f.write_text('distro = "macos-26"\n')
+    test.addCleanup(f.unlink)
+    return load_image("macos-26")
+
+
+def template(test) -> str:
+    spec = replace(macos_image(test), base_version="20261207-120000")
+    loader, nvram, _ = macos.firmware_of(ET.fromstring(FIRMWARE.format(vars="/fw/VARS")))
+    return macos.template(spec, "/old/qemu-system-x86_64", loader, nvram, ARGS)
+
+
+def args_of(root) -> list[str]:
+    return [a.get("value") for a in root.iter(f"{{{QEMU_NS}}}arg")]
+
+
+class Template(unittest.TestCase):
+    def test_a_build_keeps_both_disks_firmware_and_the_vms_qemu_arguments(self):
+        root = ET.fromstring(template(self))
+        disks = root.findall("devices/disk")
+        self.assertEqual([(d.find("source").get("file").rsplit("/", 1)[1], d.find("target").get("bus"),
+                           d.find("boot") is not None) for d in disks],
+                         [("opencore.qcow2", "sata", True), ("disk.qcow2", "sata", False)])
+        self.assertEqual(root.findtext("os/loader"), "/fw/OVMF_CODE_4M.qcow2")
+        self.assertTrue(root.findtext("os/nvram").endswith("/VARS.qcow2"))
+        # Per-device boot order and <os><boot> do not go together; the machine type stays the plain one.
+        self.assertIsNone(root.find("os/boot"))
+        self.assertEqual(root.find("os/type").get("machine"), "q35")
+        self.assertEqual(args_of(root), ARGS)
+        self.assertIsNone(root.find("devices/video"))
+
+
+class MacosDomain(unittest.TestCase):
+    def prepare(self, screen: str, **kw) -> ET.Element:
+        return ET.fromstring(prepare_domain_xml(template(self), **{**RUN_ARGS, **kw}, graphics=screen))
+
+    def test_svga(self):
+        root = self.prepare("vmware-svga")
+        self.assertEqual(args_of(root), ARGS)
+        self.assertEqual([(e.get("name"), e.get("value")) for e in root.iter(f"{{{QEMU_NS}}}env")],
+                         [("REIMS_VGPU_WINDOW", "0")])
+        self.assertEqual([d.find("source").get("file") for d in root.findall("devices/disk")],
+                         ["/runs/r1/opencore.qcow2", "/runs/r1/disk.qcow2"])
+        self.assertEqual(root.findtext("devices/emulator"), "/new/qemu-system-x86_64")
+        self.assertEqual(root.find("features/ps2").get("state"), "off")
+        self.assertEqual([(c.get("model"), c.get("ports")) for c in root.findall("devices/controller[@type='usb']")],
+                         [("qemu-xhci", "7")])
+        self.assertEqual(sorted((i.get("type"), i.get("bus")) for i in root.findall("devices/input")),
+                         [("keyboard", "usb"), ("tablet", "usb")])
+        backing = root.find("memoryBacking")
+        self.assertEqual((backing.find("source").get("type"), backing.find("access").get("mode")), ("memfd", "shared"))
+        self.assertEqual(backing.find("allocation").attrib, {"mode": "immediate", "threads": "4"})
+        self.assertEqual(root.find("devices/video/model").attrib,
+                         {"type": "vmvga", "vram": "16384", "heads": "1", "primary": "yes"})
+        # macOS has no qemu-guest-agent, and runs no sound card.
+        self.assertIsNone(root.find("devices/channel"))
+        self.assertIsNone(root.find("devices/sound"))
+        self.assertIsNone(root.find("devices/interface/address"))
+        self.assertEqual(root.find("devices/graphics").get("type"), "vnc")
+
+    def test_metal(self):
+        root = self.prepare("metal")
+        self.assertEqual(args_of(root), ARGS + ["-device", "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4",
+                                                "-machine", "max-ram-below-4g=1G"])
+        self.assertEqual(root.find("devices/video/model").attrib, {"type": "none"})
+        on_root_bus = {el.tag: (el.find("address").get("bus"), el.find("address").get("slot"))
+                       for el in (root.find("devices/interface"), root.find("devices/controller[@type='usb']"))}
+        self.assertEqual(on_root_bus, {"interface": ("0x00", "0x03"), "controller": ("0x00", "0x05")})
+        self.assertEqual(root.find("features/ps2").get("state"), "off")
+        self.assertEqual(root.find("memoryBacking/allocation").get("mode"), "immediate")
+
+    def test_metal_takes_out_the_root_ports_of_a_template(self):
+        text = template(self).replace("<memballoon", "<controller type='pci' model='pcie-root-port'/><memballoon")
+        root = ET.fromstring(prepare_domain_xml(text, **RUN_ARGS, graphics="metal"))
+        self.assertEqual([c.get("model") for c in root.findall("devices/controller")], ["qemu-xhci"])
+
+    def test_what_macos_needs_is_given_to_a_template_without_it(self):
+        text = ("<domain><name>x</name><memory unit='KiB'>1</memory><vcpu>6</vcpu><os><nvram>n</nvram></os>"
+                "<features><acpi/></features><devices><emulator>/q</emulator>"
+                "<disk device='disk'><source file='a'/></disk>"
+                "<controller type='usb' model='qemu-xhci' ports='15'/><input type='keyboard' bus='ps2'/>"
+                "<input type='mouse' bus='ps2'/><video><model type='virtio'/></video></devices></domain>")
+        root = ET.fromstring(prepare_domain_xml(text, **{**RUN_ARGS, "vcpus": None, "boot_disk": None},
+                                                graphics="vmware-svga"))
+        self.assertEqual(root.find("features/ps2").get("state"), "off")
+        self.assertEqual(root.find("devices/controller").get("ports"), "7")
+        self.assertEqual(sorted((i.get("type"), i.get("bus")) for i in root.findall("devices/input")),
+                         [("keyboard", "usb"), ("tablet", "usb")])
+        self.assertEqual(root.find("memoryBacking/allocation").get("threads"), "6")
+        self.assertEqual(len(root.findall("devices/video")), 1)
+
+    def test_other_guests_get_none_of_it(self):
+        text = template(self)
+        root = ET.fromstring(prepare_domain_xml(text, **{k: v for k, v in RUN_ARGS.items()
+                                                         if k not in ("emulator", "boot_disk")}))
+        self.assertEqual(args_of(root), [])
+        self.assertIsNotNone(root.find("devices/channel"))
+        self.assertIsNone(root.find("memoryBacking/allocation"))
+        self.assertEqual(root.findtext("devices/emulator"), "/old/qemu-system-x86_64")
+        self.assertEqual({d.find("source").get("file") for d in root.findall("devices/disk")}, {"/runs/r1/disk.qcow2"})
+
+
+class Firmware(unittest.TestCase):
+    def test_firmware_without_a_variables_template_is_refused(self):
+        for text in ("<os><loader>/fw/CODE</loader><nvram>/x</nvram></os>", "<os><nvram template='/t'>/x</nvram></os>"):
+            with self.subTest(text=text), self.assertRaisesRegex(DeskError, "edk2-ovmf"):
+                macos.firmware_of(ET.fromstring(text))
+        with self.assertRaisesRegex(DeskError, "edk2-ovmf"):
+            macos.firmware_of(None)
+
+
+class ReimsCommand(unittest.TestCase):
+    def test_what_libvirt_has_no_element_for(self):
+        self.assertEqual(macos.qemu_args(LOG), ARGS)
+
+    def test_a_command_without_the_smc_is_refused(self):
+        with self.assertRaisesRegex(DeskError, "isa-applesmc"):
+            macos.qemu_args(LOG.replace(f"  -device '{ARGS[7]}' \\\n", ""))
+        with self.assertRaisesRegex(DeskError, "exec"):
+            macos.qemu_args("reims-ctl started mac\n")
+
+
+class Build(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        vm = self.tmp / "vm"
+        (vm / "logs").mkdir(parents=True)
+        (vm / "vm.toml").write_text('disk = "disk.qcow2"\n[q35]\nopencore = "opencore.qcow2"\n')
+        (vm / "logs" / "qemu.log").write_text(LOG)
+        for f in ("disk.qcow2", "opencore.qcow2"):
+            (vm / f).write_bytes(f.encode())
+        (self.tmp / "VARS").write_bytes(b"vars")
+        self.vm = vm
+        for target, value in (("desk.config.BASE", self.tmp / "base"),
+                              ("desk.macos.qemu", lambda: "/fork/qemu-system-x86_64"),
+                              ("desk.macos._firmware", lambda emulator: macos.firmware_of(ET.fromstring(
+                                  FIRMWARE.format(vars=self.tmp / "VARS")))),
+                              ("desk.macos._copy", lambda src, dst: dst.write_bytes(src.read_bytes()))):
+            patch = mock.patch(target, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_a_build_of_the_vms_disks(self):
+        spec = replace(macos_image(self), reims_vm=str(self.vm))
+        with mock.patch("sys.stdout"):
+            version = images.build(spec)
+        build = config.BASE / f"macos-26.{version}"
+        self.assertEqual((config.BASE / "macos-26").resolve(), build.resolve())
+        self.assertEqual({p.name for p in build.iterdir()},
+                         {"disk.qcow2", "opencore.qcow2", "VARS.qcow2", "domain.xml", "meta.json"})
+        self.assertEqual((build / "VARS.qcow2").read_bytes(), b"vars")
+        root = ET.fromstring((build / "domain.xml").read_text())
+        self.assertEqual(args_of(root), ARGS)
+        self.assertEqual(root.findtext("os/nvram"), str(build / "VARS.qcow2"))
+
+    def test_an_image_that_names_no_vm_is_refused_before_anything_is_copied(self):
+        spec = macos_image(self)
+        with self.assertRaisesRegex(DeskError, r"reims_vm = .*docs/macos\.md"):
+            images.build(spec)
+        self.assertFalse((self.tmp / "base").exists())
+
+    def test_a_vm_whose_command_is_not_logged_is_refused(self):
+        (self.vm / "logs" / "qemu.log").unlink()
+        with self.assertRaisesRegex(DeskError, "start the VM once with reims-ctl"):
+            images.build(replace(macos_image(self), reims_vm=str(self.vm)))
+
+
+class Commands(unittest.TestCase):
+    """The commands sent to macOS run in bash, and over their limit they end with all they started."""
+
+    def run_here(self, command: str, stdin: bytes = b"") -> subprocess.CompletedProcess:
+        # sh: what the root account logs in with; the command brings its bash itself.
+        return subprocess.run(["sh", "-c", command], input=stdin, capture_output=True, timeout=60)
+
+    @staticmethod
+    def alive(pid: int) -> bool:
+        try:
+            state = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0]
+        except OSError:
+            return False
+        return state != "Z"
+
+    def test_over_the_limit_the_whole_group_ends(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pids = Path(tmp) / "pids"
+            command = guest.macos_command([f"sleep 300 & echo $! >> {pids}; (sleep 301; echo late) & "
+                                           f"echo $! >> {pids}; sleep 302"], limit=1)
+            t0 = time.monotonic()
+            r = self.run_here(command)
+            took = time.monotonic() - t0
+            started = [int(p) for p in pids.read_text().split()]
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (143, b"", b""))
+        self.assertLess(took, 10)
+        deadline = time.monotonic() + 5
+        while any(map(self.alive, started)) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual([p for p in started if self.alive(p)], [])
+
+    def test_output_input_environment_and_exit_code_go_through(self):
+        r = self.run_here(guest.macos_command(["read line; echo \"$line $X\"; echo oops >&2; exit 7"], env={"X": "y"},
+                                              limit=30), stdin=b"abc\n")
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (7, b"abc y\n", b"oops\n"))
+        r = self.run_here(guest.macos_command(["printf '%s' \"${BASH_VERSION:+bash}\" \"$(echo 1)\""]))
+        self.assertEqual((r.returncode, r.stdout), (0, b"bash1"))
+
+    def test_a_macos_guest_gets_these(self):
+        spec = SimpleNamespace(family="macos", shell="bash")
+        self.assertIn("set -m", guest.command(spec, ["sleep 9"], limit=5))
+        self.assertTrue(guest.command(spec, ["sleep 9"], limit=5).endswith(" _ 5"))
+
+
+class Calm(unittest.TestCase):
+    def test_bsd_cpu_times(self):
+        for text, seconds in (("0:07.60", 7.6), ("75:02.50", 4502.5), ("1:01:00.00", 3660.0),
+                              ("2-01:00:00.25", 2 * 86400 + 3600.25)):
+            with self.subTest(text=text):
+                self.assertAlmostEqual(calm.bsd_seconds(text), seconds)
+
+    def test_processes_by_name_from_their_paths(self):
+        out = (b"  0:07.60 /sbin/launchd\n  1:02.50 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder\n"
+               b"  0:00.10 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome\n  0:00.40 /sbin/launchd\n")
+        run = SimpleNamespace(ssh_port=1)
+        spec = SimpleNamespace(family="macos", root_user="root")
+        with mock.patch("desk.calm.guest.ssh_run", return_value=subprocess.CompletedProcess([], 0, out, b"")) as ssh:
+            used = calm.processes(run, spec)
+        self.assertEqual(ssh.call_args.args[2], "ps -axo time=,comm=")
+        self.assertEqual(used, {"launchd": 8.0, "Finder": 62.5, "Google Chrome": 0.1})
+
+
+class Graphics(unittest.TestCase):
+    CPU = [("llvmpipe (LLVM 23.1.5, 256 bits)", "PHYSICAL_DEVICE_TYPE_CPU")]
+    GPU = CPU + [("NVIDIA GeForce RTX 4090", "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU")]
+
+    def test_no_gpu_gets_svga(self):
+        self.assertEqual(macos.choose_graphics(None, self.CPU)[0], "vmware-svga")
+        self.assertEqual(macos.choose_graphics(None, [])[0], "vmware-svga")
+
+    def test_a_gpu_gets_metal(self):
+        screen, why = macos.choose_graphics(None, self.GPU)
+        self.assertEqual(screen, "metal")
+        self.assertIn("RTX 4090", why)
+
+    def test_the_host_forces_one_or_the_other(self):
+        self.assertEqual(macos.choose_graphics("vmware-svga", self.GPU)[0], "vmware-svga")
+        self.assertEqual(macos.choose_graphics("metal", self.CPU)[0], "metal")
+        with mock.patch("desk.config.MACOS_SCREEN", "vmware-svga"), \
+                mock.patch("desk.macos.subprocess.run", side_effect=AssertionError("vulkaninfo asked")):
+            self.assertEqual(macos.graphics()[0], "vmware-svga")
+
+    def test_vulkaninfo(self):
+        summary = ("Devices:\n========\nGPU0:\n\tapiVersion = 1.4\n\tdeviceType = PHYSICAL_DEVICE_TYPE_CPU\n"
+                   "\tdeviceName = llvmpipe (LLVM 23.1.5, 256 bits)\n\tdriverName = llvmpipe\n")
+        self.assertEqual(macos.parse_vulkan(summary), self.CPU)
+
+    def test_a_host_vulkan_cannot_be_asked_on_is_no_host_without_a_gpu(self):
+        with mock.patch("desk.config.MACOS_SCREEN", None):
+            for outcome in (FileNotFoundError("vulkaninfo"), subprocess.TimeoutExpired("vulkaninfo", 60),
+                            subprocess.CompletedProcess([], 1, "", "no ICD")):
+                kw = {"side_effect": outcome} if isinstance(outcome, Exception) else {"return_value": outcome}
+                with self.subTest(outcome=outcome), mock.patch("desk.macos.subprocess.run", **kw), \
+                        self.assertRaisesRegex(DeskError, "macos_graphics"):
+                    macos.graphics()
+
+    def test_config_toml_takes_only_these(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "config.toml"
+            f.write_text('macos_qemu = "/q"\nmacos_graphics = "metal"\n')
+            with mock.patch("desk.config.CONFIG_FILE", f):
+                self.assertEqual(config._local(), {"macos_qemu": "/q", "macos_graphics": "metal"})
+            f.write_text('macos_graphics = "virtio"\n')
+            with mock.patch("desk.config.CONFIG_FILE", f), mock.patch("sys.stderr") as err, \
+                    self.assertRaises(SystemExit) as e:
+                config._local()
+            self.assertEqual(e.exception.code, 2)
+            self.assertIn("macos_graphics is one of vmware-svga, metal", "".join(c.args[0] for c in err.write.call_args_list))
+
+
+class Desktop(unittest.TestCase):
+    @staticmethod
+    def png(size: int) -> bytes:
+        return b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + (100).to_bytes(4, "big") * 2 + bytes(size)
+
+    def test_the_boot_screen_is_waited_out(self):
+        shots = [self.png(10), self.png(10), self.png(400)]
+        with mock.patch("desk.macos.display.screenshot", side_effect=shots), mock.patch("desk.macos.time.sleep"), \
+                mock.patch("desk.macos.display.wait_stable", return_value=(shots[-1], True)) as stable:
+            macos.wait_desktop(None)
+        stable.assert_called_once()
+
+    def test_a_desktop_that_never_comes_is_desks_failure(self):
+        clock = iter(range(0, 1000, 50))
+        with mock.patch("desk.macos.display.screenshot", return_value=self.png(10)), \
+                mock.patch("desk.macos.time.sleep"), mock.patch("desk.macos.time.monotonic", lambda: next(clock)), \
+                self.assertRaisesRegex(DeskError, "did not draw its desktop within 180 s"):
+            macos.wait_desktop(None)
+
+    def test_a_screen_that_cannot_be_taken_says_so(self):
+        with mock.patch("desk.macos.display.screenshot", side_effect=DeskError("unexpected screenshot type")), \
+                self.assertRaisesRegex(DeskError, "screenshot"):
+            macos.wait_desktop(None)
+
+
+class Refused(unittest.TestCase):
+    """What macOS guests do not have ends with exit 2 and what to do instead."""
+
+    def setUp(self):
+        self.spec = macos_image(self)
+        self.run = SimpleNamespace(id="m1", image="macos-26", graphics="vmware-svga", usbvfiod={}, ssh_port=1, user="desk")
+        for target, value in (("desk.cli.runs.resolve", lambda *a, **k: self.run),
+                              ("desk.runs.spec_for", lambda run: self.spec)):
+            patch = mock.patch(target, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_clock(self):
+        with self.assertRaisesRegex(DeskError, "no guest agent"):
+            cli.cmd_clock(SimpleNamespace(run=None, step=None, value="+3d", timeout=60))
+
+    def test_snapshots(self):
+        for call in (lambda: snapshot.save(self.run, "s"), lambda: snapshot.restore(self.run, "s")):
+            with self.subTest(call=call), self.assertRaisesRegex(DeskError, "macOS runs have no snapshots.*desk image save"):
+                call()
+
+    def test_warm_state(self):
+        with self.assertRaisesRegex(DeskError, "no warm state.*desk image save"):
+            images.warm(self.spec)
+
+    def test_up_with_monitors_usb_or_the_usbvfiod_controller(self):
+        for kw in ({"displays": 2}, {"resolution": (1920, 1080)}, {"scale": 150}, {"usbvfiod": True},
+                   {"usb": ["1234:5678"]}):
+            with self.subTest(kw=kw), self.assertRaises(DeskError):
+                macos.check_up(self.spec, **kw)
+        with mock.patch("desk.runs.gc_idle") as gc, self.assertRaisesRegex(DeskError, "one monitor"):
+            runs.up(self.spec, displays=2)
+        gc.assert_not_called()
+
+    def test_disks(self):
+        for screen in ("metal", "vmware-svga"):
+            self.run.graphics = screen
+            with self.subTest(screen=screen), self.assertRaisesRegex(DeskError, "no extra disks.*desk push"):
+                disks.add(self.run, "1G")
+        with mock.patch("desk.macos.graphics", return_value=("metal", "a GPU")), \
+                self.assertRaisesRegex(DeskError, "root bus"):
+            macos.check_up(self.spec, disks=[("1G", None)])
+
+    def test_usb(self):
+        with self.assertRaisesRegex(DeskError, "no USB devices"):
+            usb.add(self.run, "1234:5678")
+        with self.assertRaisesRegex(DeskError, "no USB devices"):
+            cli.cmd_usb(SimpleNamespace(run=None, usb_cmd="add", device="1234:5678", at=None, hub=None))
+
+    def test_the_guest_agent(self):
+        with self.assertRaisesRegex(DeskError, "no guest agent"):
+            cli.cmd_exec(SimpleNamespace(run=None, timeout=None, command=["--", "id"], agent=True, gui=False))
+
+    def test_offline(self):
+        with self.assertRaisesRegex(DeskError, "desk offline does not work on macOS"):
+            cli.cmd_offline(SimpleNamespace(run=None, state="on", ports=None))
+
+    def test_what_needs_the_accessibility_tree_or_a_program_started_in_the_session(self):
+        for what in ("desk exec --gui", "the accessibility tree (a11y, find, clicks by name, focus)", "desk browser"):
+            with self.subTest(what=what), self.assertRaisesRegex(DeskError, "does not work on macOS guests yet.*open -a"):
+                self.spec.need_desktop(what)
+
+    def test_the_browser_commands(self):
+        from desk import browser
+
+        with mock.patch("desk.browser.load_image", return_value=self.spec), \
+                self.assertRaisesRegex(DeskError, "Linux guests"):
+            browser.console(self.run)
+
+    def test_the_report_says_the_logs_were_not_read(self):
+        with mock.patch("desk.evidence.load_image", return_value=self.spec), \
+                self.assertRaisesRegex(DeskError, "does not read the logs of macOS guests"):
+            evidence.guest_problems(self.run)
+
+
+class Doctor(unittest.TestCase):
+    def check(self, fork: str | None, family: str = "fedora"):
+        with mock.patch("desk.config.MACOS_QEMU", fork), mock.patch("desk.config.MACOS_SCREEN", "vmware-svga"), \
+                mock.patch("desk.macos._enforcing", return_value=False):
+            return macos.check(family)
+
+    def test_no_fork_named_is_no_problem(self):
+        line, problems = self.check(None)
+        self.assertIn("macos_qemu", line)
+        self.assertEqual(problems, [])
+
+    def test_a_fork_that_is_not_there(self):
+        line, problems = self.check("/nonexistent/bin/qemu-system-x86_64")
+        self.assertEqual(len(problems), 1)
+        self.assertIn("does not exist: macos_qemu", problems[0])
+
+    def test_a_fork_that_does_not_start_names_what_it_lacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fork = Path(tmp) / "qemu-system-x86_64"
+            fork.write_text("#!/bin/sh\necho 'qemu-system-x86_64: error while loading shared libraries: "
+                            "libspice-server.so.1: cannot open shared object file: No such file or directory' >&2\n"
+                            "exit 127\n")
+            fork.chmod(0o755)
+            for family, fix in (("fedora", "sudo dnf install spice-server"), ("arch", "sudo pacman -S --needed spice")):
+                with self.subTest(family=family):
+                    _, problems = self.check(str(fork), family)
+                    self.assertEqual(len(problems), 1)
+                    self.assertIn(fix, problems[0])
+            fork.write_text("#!/bin/sh\necho 'Illegal instruction' >&2\nexit 132\n")
+            _, problems = self.check(str(fork))
+            self.assertIn("does not start (Illegal instruction)", problems[0])
+
+    def test_a_fork_that_starts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fork = Path(tmp) / "bin" / "qemu-system-x86_64"
+            fork.parent.mkdir()
+            fork.write_text("#!/bin/sh\necho 'QEMU emulator version 11.1.90'\n")
+            fork.chmod(0o755)
+            line, problems = self.check(str(fork))
+            self.assertIn("QEMU emulator version 11.1.90", line)
+            self.assertIn("runs get vmware-svga", line)
+            self.assertEqual(problems, [])
+            # SELinux: QEMU runs as svirt_t, which a file labelled for a home directory does not let in.
+            labels = {fork: "data_home_t", fork.parent.parent / "share" / "qemu": "usr_t"}
+            (fork.parent.parent / "share" / "qemu").mkdir(parents=True)
+            with mock.patch("desk.config.MACOS_QEMU", str(fork)), mock.patch("desk.config.MACOS_SCREEN", "vmware-svga"), \
+                    mock.patch("desk.macos._enforcing", return_value=True), \
+                    mock.patch("desk.macos._label", side_effect=lambda p: labels[p]):
+                _, problems = macos.check("fedora")
+            self.assertEqual(len(problems), 1)
+            self.assertIn(f"chcon -t qemu_exec_t {fork}", problems[0])
+
+    def test_metal_needs_the_kernel_and_udmabuf(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fork = Path(tmp) / "qemu"
+            fork.write_text("#!/bin/sh\necho 'QEMU emulator version 11.1.90'\n")
+            fork.chmod(0o755)
+            (Path(tmp) / "udmabuf").write_bytes(b"")
+            for screen, expected in (("metal", 1), ("vmware-svga", 0)):
+                with self.subTest(screen=screen), mock.patch("desk.config.MACOS_QEMU", str(fork)), \
+                        mock.patch("desk.macos.UDMABUF", Path(tmp) / "udmabuf"), \
+                        mock.patch("desk.config.MACOS_SCREEN", screen), mock.patch("desk.macos._enforcing", return_value=False), \
+                        mock.patch("desk.macos.os.uname", return_value=SimpleNamespace(release="7.1.3-100.fc44.x86_64")):
+                    line, problems = macos.check("fedora")
+                self.assertIn("kernel 7.1 is older than 7.2", line)
+                self.assertEqual(len(problems), expected)
+
+    def test_doctor_fails_on_them(self):
+        with mock.patch.object(doctor, "storage", return_value=([], [])), \
+                mock.patch.object(doctor, "libvirt_connection", return_value=("libvirt", None)), \
+                mock.patch.object(doctor, "kvm", return_value=None), mock.patch.object(doctor, "images", return_value=([], {})), \
+                mock.patch.object(doctor, "timer_line", return_value=""), \
+                mock.patch.object(doctor, "RUNS", []), mock.patch.object(doctor, "BUILDS", []), \
+                mock.patch.object(doctor, "FEATURES", []), \
+                mock.patch("desk.doctor.macos.check", return_value=("fork /x (missing)", ["macos_qemu names /x"])), \
+                mock.patch("sys.stdout") as out:
+            self.assertFalse(doctor.run())
+        printed = "".join(c.args[0] for c in out.write.call_args_list)
+        self.assertIn("problem: macos_qemu names /x", printed)
+        self.assertIn("macOS (optional): fork /x (missing)", printed)
+
+
+class Up(unittest.TestCase):
+    """A run of a macOS image: cold, its own OpenCore disk, the host's QEMU and screen, the desktop waited for."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        self.spec = macos_image(self)
+        base = home / "base" / "macos-26"
+        base.mkdir(parents=True)
+        (base / "domain.xml").write_text("<domain/>")
+        self.events, self.overlays = [], []
+        conn = mock.Mock()
+        conn.createXML.side_effect = lambda *a: self.events.append("domain started")
+        conn.listAllDomains.return_value = []
+        self.prepared = mock.Mock(return_value="<domain/>")
+        for target, value in (
+                ("desk.runs.RUNS", home / "runs"), ("desk.runs.HOME", home), ("desk.config.BASE", home / "base"),
+                ("desk.config.WARM", home / "warm"), ("desk.runs.conn", lambda: conn), ("desk.runs.lookup", lambda n: None),
+                ("desk.runs.check_memory", lambda spec: None), ("desk.maintain.check_usable", lambda spec: []),
+                ("desk.runs._gc_idle_in_background", lambda: None),
+                ("desk.runs.qemu_img_overlay", lambda b, o: (self.overlays.append((b.name, o.name)), o.write_bytes(b""))),
+                ("desk.runs.reflink_copy", lambda src, dst: dst.write_bytes(b"")),
+                ("desk.runs.prepare_domain_xml", self.prepared), ("desk.runs.free_port", lambda: 1),
+                ("desk.runs.guest.wait_ssh", lambda *a, **k: self.events.append("ssh")),
+                ("desk.runs.guest.wait_ready", lambda *a, **k: self.events.append("Dock and Finder")),
+                ("desk.runs.macos.wait_desktop", lambda dom: self.events.append("desktop")),
+                ("desk.runs.images.provision", lambda *a, **k: self.events.append("provisioning")),
+                ("desk.calm.wait", lambda dom, limit: self.events.append("calm")),
+                ("desk.steps.run_prepare", lambda *a, **k: None),
+                ("desk.runs.macos.graphics", lambda: ("vmware-svga", "Vulkan has no GPU here")),
+                ("desk.runs.macos.qemu", lambda: "/fork/qemu-system-x86_64")):
+            patch = mock.patch(target, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_cold_with_its_own_opencore_disk(self):
+        with mock.patch("sys.stdout") as out:
+            run = runs.up(self.spec, run_id="m")
+        said = "".join(c.args[0] for c in out.write.call_args_list)
+        self.assertIn("booting cold: macOS guests always boot cold", said)
+        self.assertIn("macOS screen: vmware-svga (Vulkan has no GPU here)", said)
+        self.assertEqual(self.overlays, [("disk.qcow2", "disk.qcow2"), ("opencore.qcow2", "opencore.qcow2")])
+        kw = self.prepared.call_args.kwargs
+        self.assertEqual((kw["graphics"], kw["emulator"], kw["boot_disk"]),
+                         ("vmware-svga", "/fork/qemu-system-x86_64", run.dir / "opencore.qcow2"))
+        self.assertEqual(self.events[:4], ["domain started", "ssh", "Dock and Finder", "desktop"])
+        self.assertEqual(runs.load("m").graphics, "vmware-svga")
+
+
+class Add(unittest.TestCase):
+    def test_adding_the_image_says_where_its_vm_is_named(self):
+        self.addCleanup(lambda: (IMAGES / "macos-26.toml").unlink(missing_ok=True))
+        with mock.patch("sys.stdout") as out:
+            cli.cmd_image(SimpleNamespace(image_cmd="add", distro="macos-26", desktop=None, addon=None, memory=None,
+                                          cpus=None, disk=None))
+        said = "".join(c.args[0] for c in out.write.call_args_list)
+        self.assertIn(f"name the reims-ctl VM it is made from in {IMAGES / 'macos-26.toml'}", said)
+        self.assertIn("desk maintain --only macos-26", said)
+
+
+class ColdAlways(unittest.TestCase):
+    def test_runs_say_why_they_boot_cold(self):
+        self.assertEqual(runs.cold_reason(macos_image(self)), "macOS guests always boot cold")
+
+    def test_doctor_does_not_suggest_a_warm_state(self):
+        spec = macos_image(self)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("desk.config.BASE", Path(tmp)):
+            spec.base_xml.parent.mkdir(parents=True)
+            spec.base_xml.write_text("<domain/>")
+            lines, _ = doctor.images()
+        self.assertIn("installed (boots cold, as macOS guests do)", next(line for line in lines if "macos-26" in line))
+
+    def test_maintain_selftests_a_new_build_without_warming_it(self):
+        from contextlib import nullcontext
+
+        spec = macos_image(self)
+        self.assertEqual(maintain.warm_reasons(spec), [])
+        with mock.patch("desk.maintain.runs.image_lock", return_value=nullcontext()), \
+                mock.patch("desk.maintain.runs.check_memory"), \
+                mock.patch("desk.maintain.base_reasons", return_value=["not built"]), \
+                mock.patch("desk.maintain.images.build", return_value="20261207-130000"), \
+                mock.patch("desk.maintain.images.warm") as warm, mock.patch("desk.maintain.images.promote") as promote, \
+                mock.patch("desk.selftest.run_selftest", return_value=True) as selftest:
+            maintain._family("macos-26", ["macos-26"], Path("/x"), False)
+        warm.assert_not_called()
+        self.assertEqual(selftest.call_args.kwargs["spec"].base_version, "20261207-130000")
+        promote.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

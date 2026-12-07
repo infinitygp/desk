@@ -9,7 +9,7 @@ from dataclasses import fields, replace
 from datetime import datetime
 from pathlib import Path
 
-from . import a11y, browser, config, display, evidence, guest, images, record, runs
+from . import a11y, browser, config, display, evidence, guest, images, macos, record, runs
 from .config import BASE, WARM, DeskError, list_images, load_image, version
 
 
@@ -59,7 +59,13 @@ def cmd_image(args) -> None:
         names = config.add_image(args.distro, args.desktop, args.addon or [], _image_settings(args))
         for n in names[:-1]:
             print(f"added {n}, whose install {names[-1]} runs on")
-        print(f"added {names[-1]}; build, warm and selftest it with: desk maintain --only {names[-1]}")
+        if load_image(names[-1]).installer == "reims-vm":
+            # macOS: its disks come from a VM the host installed, which the image's file names.
+            print(f"added {names[-1]}; name the reims-ctl VM it is made from in {config._image_file(names[-1])} "
+                  f"(reims_vm = \"/path/to/the/vm\", docs/macos.md), then build and selftest it with: desk maintain "
+                  f"--only {names[-1]}")
+        else:
+            print(f"added {names[-1]}; build, warm and selftest it with: desk maintain --only {names[-1]}")
         return
     if args.image_cmd == "set":
         settings = _image_settings(args)
@@ -247,6 +253,8 @@ def cmd_up(args) -> None:
     if args.memory or args.cpus:
         spec = replace(spec, memory_mib=args.memory or spec.memory_mib, vcpus=args.cpus or spec.vcpus)
     # Whatever can be refused without a VM is refused before one is started.
+    macos.check_up(spec, displays=args.displays, resolution=resolution, scale=args.scale, usbvfiod=args.usbvfiod,
+                   usb=args.usb, disks=args.disk)
     monitors.check(spec, args.displays, resolution, args.scale)
     extra_disks = [disks.parse(item) for item in args.disk or []]
     if args.usbvfiod:
@@ -661,6 +669,8 @@ def cmd_exec(args) -> None:
     if args.agent:
         if args.gui:
             raise DeskError("--gui needs SSH (the agent runs outside the user session)")
+        macos.refuse(runs.spec_for(run), "macOS guests have no guest agent: desk exec runs commands over SSH, as root "
+                                         "with --root")
         wrapper = runs.spec_for(run).agent_wrapper or []
         code, out, err = guest.agent_exec(run.dom(), [*wrapper, *argv], timeout=args.timeout or 120)
         sys.stdout.buffer.write(out)
@@ -765,6 +775,8 @@ def cmd_reboot(args) -> None:
                 print(f"note: observation {s.name()} ended with the reboot; desk observe stop {s.id} collects what it "
                       "left")
     dom = run.dom()
+    if run.graphics in config.MACOS_GRAPHICS:
+        macos.wait_desktop(dom)
     png, _ = display.wait_stable(dom, timeout=30)
     print(f"rebooted in {took:.0f}s")
     spec = runs.spec_for(run)
@@ -1124,6 +1136,7 @@ def cmd_offline(args) -> None:
 
     run = runs.resolve(args.run)
     spec = runs.spec_for(run)
+    macos.refuse(spec, "desk offline does not work on macOS guests: desk has no firewall rules for them")
     if args.state == "on":
         print(offline.on(run, spec, args.ports))
     elif args.ports:
@@ -1178,6 +1191,7 @@ def cmd_usb(args) -> None:
             print(f"{d['id']}\t{d['bus']}.{d['dev']}\tport:{d['port']}\t{d['name'] or '-'}\t{where}")
         return
     run = runs.resolve(args.run)
+    macos.refuse(runs.spec_for(run), macos.NO_USB)
     if args.usb_cmd == "socket":
         print(usbvfiod.hotplug_socket(run))
     elif args.usb_cmd == "add":
@@ -1200,6 +1214,9 @@ def cmd_clock(args) -> None:
     from . import clock
 
     run = runs.resolve(args.run)
+    macos.refuse(runs.spec_for(run), "desk clock does not work on macOS guests: they have no guest agent, through "
+                                     "which desk sets their clock; a test that needs another time sets it in the guest "
+                                     "(desk exec --root -- date)")
     if args.step and (not args.value or args.value == "reset"):
         raise DeskError("--step goes with a time to move to, e.g. desk clock +3d --step 1d")
     if args.value == "reset":

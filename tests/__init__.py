@@ -10,7 +10,7 @@ _home = tempfile.mkdtemp(prefix="desk-tests-")
 atexit.register(shutil.rmtree, _home, ignore_errors=True)
 os.environ["DESK_HOME"] = os.path.join(_home, "home")
 os.environ["XDG_CONFIG_HOME"] = os.path.join(_home, "config")
-for name in ("DESK_URI", "DESK_RUN", "DESK_LABEL", "DESK_TTL", "DESK_DEBUG"):
+for name in ("DESK_URI", "DESK_RUN", "DESK_LABEL", "DESK_TTL", "DESK_DEBUG", "DESK_MACOS_QEMU"):
     os.environ.pop(name, None)
 
 # The images tests load: the shipped blocks put together as `desk image add` would.

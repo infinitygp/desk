@@ -23,6 +23,9 @@ def check(
     connected: bool | None = None,
 ) -> None:
     """What can be refused without asking the guest, so `desk up` says it before it starts a VM."""
+    from . import macos
+
+    macos.check_up(spec, displays=displays, resolution=resolution, scale=scale)
     if displays < 1:
         raise DeskError("--displays is 1 or more")
     if connected is not None:

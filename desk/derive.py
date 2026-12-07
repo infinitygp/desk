@@ -1,6 +1,6 @@
 """Derived images (`desk image save NAME RUN`): the disk of a prepared run kept as an image that runs
 start from, cold, with everything installed. A run with the usbvfiod controller cannot be
-snapshotted (snapshot._refuse_controller) and always boots cold, so software installed in it would
+snapshotted (snapshot._no_snapshots) and always boots cold, so software installed in it would
 otherwise be installed again in every run.
 
 The disk is flattened into a build of its own (BASE/NAME.<version>, promoted like any build), so it
@@ -15,7 +15,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from . import config, guest, images, runs
+from . import config, guest, images, macos, runs
 from .config import BASE, WARM, DeskError
 from .virt import backing_files, reflink_copy
 
@@ -113,6 +113,10 @@ def save(name: str, run: runs.Run) -> Path:
                            capture_output=True, check=True, timeout=CONVERT_TIMEOUT)
             shutil.copyfile(source / "domain.xml", derived.base_xml)
             reflink_copy(nvram, derived.base_nvram)
+            if (run.dir / macos.LOADER).is_file():
+                # A macOS run's boot loader, the run's own copy of OpenCore's disk.
+                subprocess.run(["qemu-img", "convert", "-O", "qcow2", str(run.dir / macos.LOADER),
+                                str(build / macos.LOADER)], capture_output=True, check=True, timeout=CONVERT_TIMEOUT)
             extra = {"derived_from": run.image, "source_run": run.id, "source_base": str(source),
                      "timezone": spec.timezone, "layout": spec.layout}
             # The licence clock of the image it came from goes on running in the copy.

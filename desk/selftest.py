@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import a11y, calm, display, guest, runs
+from . import a11y, calm, display, guest, macos, runs
 from .config import Busy, DeskError, ImageSpec, load_image
 
 
@@ -32,6 +32,8 @@ SCENARIOS = {
         "agent_check": ["id", "-u"], "agent_expect": b"0",
         "package": "htop", "web_port": 80,
     },
+    # No accessibility tree yet: what reaches the session is told from the screen and from files.
+    "macos": {},
     "windows": {
         "calc": "calc.exe", "calc_window": "Calculator",
         "buttons": ["Seven", "Multiply by", "Six", "Equals"], "result": ("label", "name", "Display is 42"),
@@ -239,12 +241,65 @@ def run_selftest(image: str, reboot: bool = False, keep: bool = False, spec: Ima
 
     def do_reboot():
         took, inhibitors = guest.reboot(run.ssh_port, spec)
+        if spec.family == "macos":
+            macos.wait_desktop(run.dom())
+            return f"new boot ready in {took:.0f}s, desktop on screen"
         if not spec.desktop:
             agent()
             return f"new boot ready in {took:.0f}s, guest agent answers"
         _launch(run, sc["calc"], sc["calc_window"])
         note = f" (overrode {len(inhibitors)} shutdown inhibitor(s))" if inhibitors else ""
         return f"new boot ready in {took:.0f}s, a11y works{note}"
+
+    def time_limit():
+        # A command and what it started in the background, over their limit: all of them end.
+        t0 = time.monotonic()
+        r = guest.ssh_run(run.ssh_port, run.user, guest.command(spec, ["sleep 301 & sleep 302 & sleep 303"], limit=2),
+                          capture=True, timeout=60)
+        took = time.monotonic() - t0
+        _check(r.returncode == 143 and took < 20, f"exit {r.returncode} after {took:.0f} s instead of 143 after 2 s")
+        left = guest.ssh_run(run.ssh_port, run.user, "pgrep -fl 'sleep 30[123]'", capture=True, timeout=30)
+        _check(left.returncode == 1, f"still running: {left.stdout.decode(errors='replace').strip() or left.returncode}")
+        return f"stopped after {took:.0f} s with what it started"
+
+    def click_menu():
+        dom = run.dom()
+        before = display.screen_hash(dom)
+        display.click(dom, 24, 12, run=run)
+        _check(display.wait_change(dom, timeout=10, base=before), "a click on the Apple menu changed nothing on screen")
+        display.key(dom, "esc")
+        return "the Apple menu opened"
+
+    def terminal_typing():
+        # Typed into Terminal as a command that writes the text to a file, which SSH reads back.
+        text = "Pack my box with five dozen liquor jugs 123 !@#"
+        path = f"/tmp/desk-selftest-{secrets.token_hex(4)}"
+        dom = run.dom()
+        before = display.screen_hash(dom)
+        _ssh(run, "open -a Terminal")
+        display.wait_change(dom, timeout=30, base=before)
+        display.wait_stable(dom, timeout=10)
+        display.type_text(dom, f"echo '{text}' > {path}\n", layout=runs.spec_for(run).layout)
+        deadline, got = time.monotonic() + 15, None
+        while time.monotonic() < deadline:
+            r = guest.ssh_run(run.ssh_port, run.user, f"cat {path}", capture=True, timeout=30)
+            got = r.stdout.decode(errors="replace").rstrip("\n") if r.returncode == 0 else None
+            if got == text:
+                break
+            time.sleep(1)
+        _check(got == text, f"{path} holds {got!r}" if got is not None else f"Terminal wrote no {path}")
+        return f"{len(text)} characters, Terminal ran what was typed"
+
+    def files():
+        data = secrets.token_bytes(65536)
+        remote = f"{run.user}@127.0.0.1:/tmp/desk-selftest-file"
+        with tempfile.TemporaryDirectory() as tmp:
+            sent, back = Path(tmp) / "sent", Path(tmp) / "back"
+            sent.write_bytes(data)
+            _check(guest.scp(run.ssh_port, str(sent), remote) == 0, "pushing the file failed")
+            _check(guest.scp(run.ssh_port, remote, str(back)) == 0, "pulling the file failed")
+            _check(back.read_bytes() == data, "the file came back changed")
+        return "64 KiB pushed and pulled back"
 
     def package():
         # A package file through the host, the way a project tests its own build: fetched from
@@ -294,13 +349,19 @@ def run_selftest(image: str, reboot: bool = False, keep: bool = False, spec: Ima
                 step(f"calm for {spec.calm_seconds} s", lambda: _calm(run, spec))
             step("screenshot", screen)
             step("exec over SSH", ssh)
-            step("exec through guest agent", agent)
-            if spec.desktop:
-                step("a11y + click by name", calculator)
-                step("type with real key presses", typing)
+            if spec.family == "macos":
+                step("exec over its time limit", time_limit)
+                step("click", click_menu)
+                step("type with real key presses", terminal_typing)
+                step("push and pull", files)
             else:
-                step("package from a file (push/pull)", package)
-                step("web interface (desk forward)", web)
+                step("exec through guest agent", agent)
+                if spec.desktop:
+                    step("a11y + click by name", calculator)
+                    step("type with real key presses", typing)
+                else:
+                    step("package from a file (push/pull)", package)
+                    step("web interface (desk forward)", web)
             if reboot:
                 step("reboot", do_reboot)
     finally:

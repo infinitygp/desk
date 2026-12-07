@@ -13,6 +13,7 @@ class Run:
     clock_offset = 0.0
     usbvfiod = {}
     disconnected = {}
+    graphics = ""
 
     def __init__(self, d, save_fails: bool = False):
         self.dir, self.save_fails, self.destroyed = Path(d), save_fails, False

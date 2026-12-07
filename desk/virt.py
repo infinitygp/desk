@@ -89,12 +89,17 @@ def prepare_domain_xml(
     keep_uuid: bool = False, vnc_password: str | None = None, agent_ports: tuple[int, int] | None = None,
     sound: str | None = None, displays: int = 1, resolution: tuple[int, int] | None = None,
     memory_mib: int | None = None, vcpus: int | None = None, shared_memory: bool = False,
-    vnc_dir: Path | None = None,
+    vnc_dir: Path | None = None, graphics: str | None = None, emulator: str | None = None,
+    boot_disk: Path | None = None,
 ) -> str:
     """Turn the golden image's domain XML into a per-run transient domain.
 
     Works both on the build domain's inactive XML and on the XML stored inside a
     save image, so the guest-visible hardware stays identical between them.
+
+    `graphics` ("vmware-svga" or "metal") makes it the domain of a macOS guest (_macos), whose
+    template carries QEMU arguments of its own; `boot_disk` takes the place of the template's disk
+    with a boot order (OpenCore's, beside the system disk), `emulator` of its QEMU.
     """
     root = ET.fromstring(template)
     root.find("name").text = name
@@ -142,9 +147,11 @@ def prepare_domain_xml(
         ET.SubElement(backing, "source", type="memfd")
         ET.SubElement(backing, "access", mode="shared")
     devices = root.find("devices")
+    if emulator:
+        devices.find("emulator").text = emulator
     for d in devices.findall("disk"):
         if d.get("device") == "disk":
-            d.find("source").set("file", str(disk))
+            d.find("source").set("file", str(boot_disk if boot_disk and d.find("boot") is not None else disk))
             # libvirt fills <backingStore> from the qcow2 header itself.
             for bs in d.findall("backingStore"):
                 d.remove(bs)
@@ -176,8 +183,8 @@ def prepare_domain_xml(
             devices.remove(k)
     if not any(i.get("type") == "tablet" for i in devices.findall("input")):
         ET.SubElement(devices, "input", type="tablet", bus="usb")
-    if not any(c.find("target") is not None and c.find("target").get("name") == "org.qemu.guest_agent.0"
-               for c in devices.findall("channel")):
+    if not graphics and not any(c.find("target") is not None and c.find("target").get("name") == "org.qemu.guest_agent.0"
+                                for c in devices.findall("channel")):
         # virt-install leaves it out for some OS profiles (win11); the agent needs it.
         ch = ET.SubElement(devices, "channel", type="unix")
         ET.SubElement(ch, "source", mode="bind")
@@ -212,8 +219,11 @@ def prepare_domain_xml(
         g = ET.SubElement(devices, "graphics", type="vnc", port="-1", autoport="yes", passwd=vnc_password,
                           sharePolicy="force-shared")
         ET.SubElement(g, "listen", type="address", address="127.0.0.1")
-    for el in root.findall(f"{{{QEMU_NS}}}commandline"):
-        root.remove(el)
+    if graphics:
+        _macos(root, graphics)
+    else:
+        for el in root.findall(f"{{{QEMU_NS}}}commandline"):
+            root.remove(el)
     if vnc_dir and displays > 1:
         # libvirt gives a domain one VNC display, which shows the first monitor; QEMU serves the
         # others on sockets of their own (desk view --monitor N), in a directory only this user
@@ -236,6 +246,67 @@ def prepare_domain_xml(
         if tgt is not None and "state" in tgt.attrib:
             del tgt.attrib["state"]
     return ET.tostring(root, encoding="unicode")
+
+
+def _macos(root: ET.Element, graphics: str) -> None:
+    """What a macOS guest needs of its domain, on top of its template's QEMU arguments (CPU, SMC,
+    SMBIOS), which stay. macOS has no PS/2 driver, so the PS/2 keyboard and mouse libvirt gives q35
+    go and USB ones take the keys and the pointer; behind an xHCI controller of more than 7+7 ports
+    macOS finds no USB device at all."""
+    features = root.find("features")
+    if features is None:
+        features = ET.SubElement(root, "features")
+    for el in features.findall("ps2"):
+        features.remove(el)
+    ET.SubElement(features, "ps2", state="off")
+    devices = root.find("devices")
+    for i in devices.findall("input"):
+        if i.get("bus") == "ps2":
+            devices.remove(i)
+    if not any(i.get("type") == "keyboard" for i in devices.findall("input")):
+        ET.SubElement(devices, "input", type="keyboard", bus="usb")
+    usb = [c for c in devices.findall("controller") if c.get("type") == "usb"]
+    if not usb:
+        usb = [ET.SubElement(devices, "controller", type="usb")]
+    for c in usb:
+        c.set("model", "qemu-xhci")
+        c.set("ports", "7")
+    # Guest RAM allocated whole at the start: under nested KVM a page touched for the first time is
+    # dear, and the boot took twice as long without it.
+    backing = root.find("memoryBacking")
+    if backing is None:
+        backing = ET.SubElement(root, "memoryBacking")
+    for tag in ("source", "access", "allocation"):
+        for el in backing.findall(tag):
+            backing.remove(el)
+    ET.SubElement(backing, "source", type="memfd")
+    ET.SubElement(backing, "access", mode="shared")
+    ET.SubElement(backing, "allocation", mode="immediate", threads=root.findtext("vcpu").strip())
+    for v in devices.findall("video"):
+        devices.remove(v)
+    video = ET.SubElement(devices, "video")
+    cmdline = root.find(f"{{{QEMU_NS}}}commandline")
+    if cmdline is None:
+        cmdline = ET.SubElement(root, f"{{{QEMU_NS}}}commandline")
+    if graphics == "vmware-svga":
+        ET.SubElement(video, "model", type="vmvga", vram="16384", heads="1", primary="yes")
+    else:
+        # reims-vgpu's device, its 1 GiB BAR below 4 GiB, which the window of a PCIe root port does not
+        # give: then the guest's driver leaves the device and macOS panics. So it, the network card and
+        # the USB controller sit on the root bus at the addresses reims-ctl gives them.
+        ET.SubElement(video, "model", type="none")
+        for c in devices.findall("controller"):
+            if c.get("model") == "pcie-root-port":
+                devices.remove(c)
+        for el, slot in [*((i, 3) for i in devices.findall("interface")), *((c, 5) for c in usb)]:
+            for a in el.findall("address"):
+                el.remove(a)
+            ET.SubElement(el, "address", type="pci", domain="0x0000", bus="0x00", slot=f"0x{slot:02x}", function="0x0")
+        for arg in ("-device", "reims-graphics-pci,id=gfx,bus=pcie.0,addr=0x4", "-machine", "max-ram-below-4g=1G"):
+            ET.SubElement(cmdline, f"{{{QEMU_NS}}}arg", value=arg)
+    # No window of its own: desk takes the screen through QEMU's console.
+    if not any(e.get("name") == "REIMS_VGPU_WINDOW" for e in cmdline.findall(f"{{{QEMU_NS}}}env")):
+        ET.SubElement(cmdline, f"{{{QEMU_NS}}}env", name="REIMS_VGPU_WINDOW", value="0")
 
 
 def spare_usb_keyboards(domain: ET.Element) -> list[ET.Element]:

@@ -14,7 +14,7 @@ from pathlib import Path
 import libvirt
 
 from . import clock, disks, guest
-from .config import DeskError
+from .config import MACOS_GRAPHICS, DeskError
 from .virt import conn, reflink_copy
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -46,7 +46,10 @@ def _resume(run, memory: Path) -> None:
                         f"time desk clock set ({unset}); set it again with desk clock")
 
 
-def _refuse_controller(run) -> None:
+def _no_snapshots(run) -> None:
+    if run.graphics in MACOS_GRAPHICS:
+        raise DeskError(f"macOS runs have no snapshots (run {run.id}): every macOS run boots cold, and desk image save "
+                        "keeps the disk of a prepared run as an image that runs start from")
     if run.usbvfiod:
         raise DeskError(f"snapshots are not made of runs with the usbvfiod controller (run {run.id}): the controller "
                         "was added to the running guest, so the domain definition a restore starts from does not hold "
@@ -54,7 +57,7 @@ def _refuse_controller(run) -> None:
 
 
 def save(run, name: str, force: bool = False) -> float:
-    _refuse_controller(run)
+    _no_snapshots(run)
     d = _dir(run, name)
     if d.exists() and not force:
         raise DeskError(f"snapshot {name} exists (--force to replace it)")
@@ -113,7 +116,7 @@ def save(run, name: str, force: bool = False) -> float:
 
 
 def restore(run, name: str) -> float:
-    _refuse_controller(run)
+    _no_snapshots(run)
     d = _dir(run, name)
     if not (d / "meta.json").exists() or not (d / "memory.save").exists():
         raise DeskError(f"no snapshot {name} (desk snapshot list)")

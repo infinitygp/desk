@@ -76,9 +76,25 @@ def _seconds(limit: float) -> int:
     return max(1, round(limit))
 
 
+def macos_command(argv: list[str], env: dict[str, str] | None = None, limit: float | None = None) -> str:
+    """A command for a macOS guest, run by bash (3.2) whatever the account's login shell (zsh, sh).
+    macOS has neither `timeout` nor `setsid`: job control (set -m) gives the command a process group
+    of its own, which a watchdog in another one ends whole after `limit` seconds. Their notices go to
+    the shell's own stderr, which is dropped; the command's stderr is the session's."""
+    cmd = remote_command(argv, env=env)
+    script = 'c=$DESK_CMD; unset DESK_CMD; eval "$c"'
+    if limit:
+        script = ('exec 3>&2 2>/dev/null; set -m; c=$DESK_CMD; unset DESK_CMD; (eval "$c" 2>&3 3>&-) & p=$!; '
+                  '(sleep "$1"; kill -TERM -$p; sleep 5; kill -KILL -$p) </dev/null >/dev/null 3>&- & w=$!; '
+                  'wait $p; rc=$?; kill -TERM -$w; exit $rc')
+    return f"DESK_CMD={shlex.quote(cmd)} bash -c {shlex.quote(script)}" + (f" _ {_seconds(limit)}" if limit else "")
+
+
 def command(spec, argv: list[str], env: dict[str, str] | None = None, limit: float | None = None) -> str:
     """`argv` (one element: a shell snippet) as it is sent over SSH to this kind of guest, stopped
     in the guest after `limit` seconds: closing the SSH connection would leave it running there."""
+    if spec.family == "macos":
+        return macos_command(argv, env=env, limit=limit)
     if spec.family != "windows":
         return remote_command(argv, env=env, limit=limit, shell=spec.shell)
     script = "".join(f"$env:{k} = '{v.replace(chr(39), chr(39) * 2)}'; " for k, v in (env or {}).items())

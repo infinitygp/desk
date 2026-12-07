@@ -1,0 +1,28 @@
+# macOS 26 (x86-64) on the QEMU of reims-vgpu, made from the disks of a reims-ctl VM installed and
+# prepared outside desk, which the host's image file names (reims_vm); docs/macos.md says how. Runs
+# always boot cold, with VMware's SVGA as their screen, or Metal where the host's Vulkan has a GPU.
+installer = "reims-vm"
+family = "macos"
+desktop = "macos"
+# Not used: virt-install does not install it.
+os_variant = "macos"
+memory_mib = 8192
+vcpus = 4
+# The VM's disk, which desk copies as it is.
+disk_gb = 128
+user = "desk"
+root_user = "root"
+# desk types by US key codes, and the guest's keyboard is ABC, which is that layout.
+layout = "us"
+# Dock and Finder; desk up then waits for the desktop on the screen, which comes seconds later.
+ready = "pgrep -x Dock >/dev/null && pgrep -x Finder >/dev/null"
+reboot = "shutdown -r now"
+poweroff = "shutdown -h now"
+boot_id = "sysctl -n kern.boottime"
+provision = "provision.sh"
+# macOS keeps all vCPUs busy for a minute or more after the desktop appears: desk up hands the run
+# over once the guest is calm, and desk selftest watches it for this long.
+calm_seconds = 120
+
+# The versions tried, each with what differs for it.
+[versions.26]

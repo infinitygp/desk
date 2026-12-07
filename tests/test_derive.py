@@ -137,6 +137,14 @@ class Save(unittest.TestCase):
         # The run stays for the caller to take down once the image is whole.
         self.assertTrue(self.run.dir.exists())
 
+    def test_the_opencore_disk_of_a_macos_run_goes_along(self):
+        (self.run.dir / "opencore.qcow2").write_text("the run's OpenCore")
+        build, _ = self.save()
+        self.assertEqual([e[1][-2:] for e in self.events if e[0] == "convert"],
+                         [[str(self.run.dir / "disk.qcow2"), str(build / "disk.qcow2")],
+                          [str(self.run.dir / "opencore.qcow2"), str(build / "opencore.qcow2")]])
+        self.assertEqual((build / "opencore.qcow2").read_text(), "flat")
+
     def test_the_locks(self):
         self.save()
         self.assertEqual(self.locks, {"convert_image": True, "convert_state": False, "promote": True, "image": True})

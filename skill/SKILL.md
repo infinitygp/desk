@@ -25,6 +25,7 @@ Read the file for your task before you start:
   debugger servers in the guest: [observe.md](observe.md)
 - Cockpit plugins, also on phone-sized screens: [cockpit.md](cockpit.md)
 - OpenWrt packages and LuCI apps: [openwrt.md](openwrt.md)
+- macOS guests (`macos-26`, on hosts that have one): [macos.md](macos.md)
 - Monitors (resolution, scaling, several displays), extra disks, host USB devices (hardware the
   product talks to) and hubs at port paths, the guest clock (timers, expiry, retention), surviving a
   Fedora upgrade:
@@ -204,7 +205,8 @@ distros come with Xfce and Cinnamon too, on X11 (`fedora-44-xfce`, `ubuntu-26.04
 `debian-13-hyprland` and `ubuntu-26.04-hyprland` run Hyprland, tiling, with GNOME's calculator and
 editor (no Fedora: it has no Hyprland); `windows-11` is
 Windows 11 Enterprise (evaluation) for Windows builds and installers; `openwrt-25.12` is OpenWrt
-25.12 without a desktop, for OpenWrt packages and LuCI apps. Images are as old as their last build
+25.12 without a desktop, for OpenWrt packages and LuCI apps; `macos-26` is macOS 26 for Intel
+Macs, on hosts whose user installed it (macos.md). Images are as old as their last build
 (`desk image list` shows the date) unless the host renews them with `desk maintain`, by hand or
 from its weekly timer; if `desk up` prints a warning about a failed maintenance or a licence
 running out, pass it on to the user.
@@ -214,8 +216,8 @@ depends on them.
 
 ## Derived images
 
-A run with the usbvfiod controller cannot be snapshotted and always boots cold, so what the user
-installed in it would be installed again in every run. When they want that kept, `desk image save
+A run with the usbvfiod controller, and any macOS run, cannot be snapshotted and always boots
+cold, so what the user installed in it would be installed again in every run. When they want that kept, `desk image save
 NAME RUN` turns a prepared run into an image: it shuts the guest down, copies the disk, and takes
 the run down (a guest that does not answer is left running, and the command says so). Ask for a
 name that says what is in it (`windows-11-xlu`: lower-case letters, digits, `-`), and tell the user

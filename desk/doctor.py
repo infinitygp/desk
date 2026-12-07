@@ -14,7 +14,7 @@ from functools import cache
 from pathlib import Path
 from typing import Callable
 
-from . import config
+from . import config, macos
 from .config import HOME, URI, DeskError, list_images, load_image, version
 
 
@@ -123,6 +123,8 @@ FEATURES = [
     USB_HOST,
     Need("virt-diff", "desk diff, desk down --diff", tool("virt-diff"), "guestfs-tools", "guestfs-tools"),
     Need("gh", "desk update from a repository that needs a login", tool("gh"), "github-cli", "gh"),
+    Need("vulkaninfo", "desk up of a macOS image: whether the host's GPU gives it Metal", tool("vulkaninfo"),
+         "vulkan-tools", "vulkan-tools"),
     Need("GStreamer with VP9, WebM, PNG and text overlay", "desk record",
          lambda: tool("gst-launch-1.0")() and gst_elements("multifilesrc", "pngdec", "videobox", "timeoverlay", "vp9enc",
                                                          "webmmux")(),
@@ -245,6 +247,8 @@ def images() -> tuple[list[str], dict[str, list[str]]]:
         elif spec.derived_from:
             state = (f"derived from {spec.derived_from}, boots cold" if spec.base_xml.exists()
                      else f"derived from {spec.derived_from}, its build is missing (desk image rm {name})")
+        elif spec.base_xml.exists() and spec.family == "macos":
+            state = "installed (boots cold, as macOS guests do)"
         elif spec.base_xml.exists():
             state = f"installed, no warm state (boots cold; desk image warm {name})"
         elif spec.base:
@@ -305,6 +309,8 @@ def run() -> bool:
         "for single features": [n for n in FEATURES if not n.present()],
     }
     problems = [p for p in (kvm(), connection_problem) if p] + home_problems
+    macos_line, macos_problems = macos.check(family)
+    problems += macos_problems
     print()
     if not any(missing.values()) and not problems:
         print("everything desk uses is installed")
@@ -323,5 +329,6 @@ def run() -> bool:
     print("\n".join(image_lines))
     print(f"\nmaintenance (optional): {timer_line()}")
     print(f"usbvfiod (optional): {usbvfiod_line()}")
+    print(f"macOS (optional): {macos_line}")
     return not missing["to start runs"] and not kvm() and not connection_problem \
-        and not any("not writable" in p for p in home_problems)
+        and not any("not writable" in p for p in home_problems) and not macos_problems

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import libvirt
 
-from .config import DeskError
+from .config import MACOS_GRAPHICS, DeskError
 
 SYS = Path("/sys/bus/usb/devices")
 ID = re.compile(r"[0-9a-f]{4}:[0-9a-f]{4}")
@@ -204,7 +204,10 @@ def holder(here: tuple[int, int]) -> str | None:
 
 
 def add(run, query: str, at: str | None = None, hub_options: list[str] | None = None) -> dict:
-    from . import hubs, usbvfiod
+    from . import hubs, macos, usbvfiod
+
+    if run.graphics in MACOS_GRAPHICS:
+        raise DeskError(macos.NO_USB)
 
     if run.usbvfiod:
         device = openable(query)

@@ -48,6 +48,9 @@ IMAGES = CONFIG_DIR / "images"
 # The layouts `desk type` knows: US, and Polish (programmer's), which is US plus AltGr letters.
 # Any other layout moves keys (y and z, digits), which typing by key codes cannot know.
 LAYOUTS = ("us", "pl")
+# The screens a macOS guest can have: VMware's SVGA, drawn by QEMU on the CPU, or reims-vgpu's device,
+# whose Metal runs on the host's GPU through Vulkan.
+MACOS_GRAPHICS = ("vmware-svga", "metal")
 
 
 def _zone(name) -> bool:
@@ -66,14 +69,17 @@ def _local() -> dict:
         return {}
     except (OSError, tomllib.TOMLDecodeError) as e:
         _refuse(str(e))
-    unknown = set(data) - {"home", "uri", "timezone", "layout"}
+    unknown = set(data) - {"home", "uri", "timezone", "layout", "macos_qemu", "macos_graphics"}
     if unknown or not all(isinstance(v, str) for v in data.values()):
-        _refuse(f"it takes home = \"/path\", uri = \"qemu:///session\", timezone = \"Europe/Berlin\" and "
-                f"layout = \"us\" (got {sorted(data)})")
+        _refuse(f"it takes home = \"/path\", uri = \"qemu:///session\", timezone = \"Europe/Berlin\", "
+                f"layout = \"us\", macos_qemu = \"/path/to/qemu-system-x86_64\" and macos_graphics = \"vmware-svga\" "
+                f"(got {sorted(data)})")
     if "timezone" in data and not _zone(data["timezone"]):
         _refuse(f"timezone {data['timezone']!r} is no time zone this host knows (timedatectl list-timezones)")
     if data.get("layout", "us") not in LAYOUTS:
         _refuse(f"layout is one of {', '.join(LAYOUTS)} (got {data['layout']!r})")
+    if data.get("macos_graphics", MACOS_GRAPHICS[0]) not in MACOS_GRAPHICS:
+        _refuse(f"macos_graphics is one of {', '.join(MACOS_GRAPHICS)} (got {data['macos_graphics']!r})")
     return data
 
 
@@ -87,6 +93,10 @@ LOCAL = _local()
 HOME = Path(os.environ.get("DESK_HOME") or LOCAL.get("home")
             or Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "desk").expanduser()
 URI = os.environ.get("DESK_URI") or LOCAL.get("uri") or "qemu:///session"
+# The QEMU of reims-vgpu, which macOS guests run on (desk/macos.py), and their screen when the host
+# forces one; without it the host's GPU decides.
+MACOS_QEMU = os.environ.get("DESK_MACOS_QEMU") or LOCAL.get("macos_qemu")
+MACOS_SCREEN = LOCAL.get("macos_graphics")
 
 
 def host_timezone(localtime: Path = Path("/etc/localtime")) -> str | None:
@@ -140,7 +150,8 @@ class ImageSpec:
     # "cloudimg": import the cloud image at `cloud_image_url`, whose first boot (cloud-init
     # NoCloud seed from `user_data`) sets the system up and powers off;
     # "disk": the prebuilt disk image at `disk_image_url` (OpenWrt), its last partition grown to
-    # `disk_gb` and `disk_files` copied onto it; its first boot must power off by itself.
+    # `disk_gb` and `disk_files` copied onto it; its first boot must power off by itself;
+    # "reims-vm": the disks of the reims-ctl VM at `reims_vm`, installed outside desk (macOS).
     installer: str = "kickstart"
     location: str | None = None
     kickstart: str | None = None
@@ -162,6 +173,9 @@ class ImageSpec:
     # Directory (relative to the image) whose tree is written onto the disk image's root file
     # system before its first boot; @SSH_PUBKEY@ and @PASSWORD@ in its files are filled in.
     disk_files: str | None = None
+    # The directory of a reims-ctl VM whose disks a "reims-vm" build copies (docs/macos.md); the host's,
+    # so its image file names it.
+    reims_vm: str | None = None
     # Off for systems whose boot loader is not signed for UEFI Secure Boot (Arch).
     secure_boot: bool = True
     # Scripts run as root over SSH on the installed system before it becomes the base image
@@ -207,8 +221,8 @@ class ImageSpec:
     agent_port: int | None = None
     # Emulated sound card model (e.g. "ich9") for guests that have none.
     sound: str | None = None
-    # How the harness talks to this kind of guest: "linux" (systemd, bash), "windows" or
-    # "openwrt" (BusyBox ash, procd, apk).
+    # How the harness talks to this kind of guest: "linux" (systemd, bash), "windows", "openwrt"
+    # (BusyBox ash, procd, apk) or "macos" (bash 3.2, launchd, no guest agent; desk/macos.py).
     family: str = "linux"
     # The graphical session to drive (a11y, browser, programs started in it): the desktop block's
     # name, "windows" for Windows'. "": the screen is a text console, where screenshots, keys and
@@ -299,6 +313,10 @@ class ImageSpec:
         return "sh" if self.family == "openwrt" else "bash"
 
     def need_desktop(self, what: str) -> None:
+        if self.family == "macos":
+            raise DeskError(f"{what} does not work on macOS guests yet: desk reads no accessibility tree there and "
+                            "starts no programs in the session itself; use desk shot, click X Y, type, key, and "
+                            "desk exec -- open -a APP for a program")
         if not self.desktop:
             raise DeskError(f"{what} needs a desktop session, and {self.name} has none (its screen is a text "
                             "console); use desk exec, desk forward PORT for a web interface, desk shot, key, type")
@@ -325,7 +343,7 @@ class ImageSpec:
 INSTALL_KEYS = ("installer", "location", "kickstart", "iso", "iso_url", "iso_sha256", "kernel", "initrd",
                 "extra_args", "user_data", "cloud_image_url", "secure_boot", "release", "unattend",
                 "unattend_files", "image_index", "virtio_win_iso", "openssh_msi", "os_variant",
-                "disk_gb", "disk_image_url", "disk_files", "install_marker", "install")
+                "disk_gb", "disk_image_url", "disk_files", "install_marker", "install", "reims_vm")
 # Settings that name files of their block.
 PATH_KEYS = ("kickstart", "user_data", "unattend", "disk_files", "prepare")
 # Lists of files that the blocks of an image add up to, in the order distro, desktop, addons.

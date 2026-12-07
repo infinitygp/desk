@@ -16,7 +16,7 @@ from pathlib import Path
 
 import libvirt
 
-from . import guest, images
+from . import guest, images, macos
 from .config import HOME, RUNS, Busy, DeskError, ImageSpec, load_image
 from .virt import (conn, domain_size, domain_uuid, free_port, lookup, prepare_domain_xml, qemu_img_overlay,
                    reflink_copy, uuid_active)
@@ -162,6 +162,8 @@ class Run:
     vnc_dir: str = ""
     # Physical monitor number -> resolution before disconnecting it in Windows.
     disconnected: dict[str, list[int]] = field(default_factory=dict)
+    # A macOS guest's screen, "vmware-svga" or "metal" (desk/macos.py); "": another guest.
+    graphics: str = ""
 
     @property
     def since(self) -> float:
@@ -448,6 +450,8 @@ def warm_is_current(spec: ImageSpec) -> bool:
 
 def cold_reason(spec: ImageSpec, warm_dir: Path | None = None) -> str | None:
     """Why a run of this image would boot instead of restoring the warm state; None: it restores."""
+    if spec.family == "macos":
+        return "macOS guests always boot cold"
     if spec.derived_from:
         return "a derived image has no warm state"
     warm = (warm_dir or spec.warm_dir) / "memory.save"
@@ -654,6 +658,8 @@ def up(spec: ImageSpec, run_id: str | None = None, cold: bool = False, force: bo
 
     if run_id is not None:
         _checked_id(run_id)
+    macos.check_up(spec, displays=displays, resolution=resolution, usbvfiod=usbvfiod)
+    screen, emulator = macos.screen(spec)
     for warning in check_usable(spec):
         print(f"[desk] warning: {warning}", file=sys.stderr)
     ttl = idle_ttl()
@@ -683,7 +689,7 @@ def up(spec: ImageSpec, run_id: str | None = None, cold: bool = False, force: bo
                     waiting = True
             else:
                 return _up(spec, run_id, cold, displays, resolution, label, started=lock.close,
-                           shared_memory=shared_memory, usbvfiod=usbvfiod)
+                           shared_memory=shared_memory, usbvfiod=usbvfiod, screen=screen, emulator=emulator)
         # Runs idle past their time give their memory back; their reports take a while, which only
         # a start that needs the memory waits for.
         gc_idle()
@@ -710,9 +716,10 @@ def require_build(spec: ImageSpec) -> None:
 
 def _up(spec: ImageSpec, run_id: str | None, cold: bool, displays: int = 1,
         resolution: tuple[int, int] | None = None, label: str | None = None, started=lambda: None,
-        shared_memory: bool = False, usbvfiod: bool = False) -> Run:
+        shared_memory: bool = False, usbvfiod: bool = False, screen: str = "", emulator: str | None = None) -> Run:
     """`started` is called once the domain runs: from there on nothing is picked or checked that
-    another command could take too, so the state lock is given back while the guest boots."""
+    another command could take too, so the state lock is given back while the guest boots. `screen`
+    and `emulator`: a macOS run's (macos.screen)."""
     # The controller's DMA is in the guest's RAM, which must then be shared memory.
     shared_memory = shared_memory or usbvfiod
     run_id = run_id or secrets.token_hex(3)
@@ -775,7 +782,7 @@ def _up(spec: ImageSpec, run_id: str | None, cold: bool, displays: int = 1,
               agent_port=free_port() if spec.agent_port else 0, displays=displays,
               resolution=list(resolution) if resolution else None,
               label=label or auto_label, holder=holder, owner=os.environ.get("AGENT_SESSION") or None,
-              shared_memory=shared_memory, vnc_dir=vnc_dir,
+              shared_memory=shared_memory, vnc_dir=vnc_dir, graphics=screen,
               timezone=made.get("timezone", spec.timezone), layout=made.get("layout", spec.layout))
     run.save()
     # In use by this process until it ends: a scenario or selftest keeps its run through steps
@@ -783,6 +790,7 @@ def _up(spec: ImageSpec, run_id: str | None, cold: bool, displays: int = 1,
     run.hold()
 
     disk, nvram = rd / "disk.qcow2", rd / "VARS.qcow2"
+    boot_disk = None
     try:
         if cold:
             # A derived image's build holds the disk and the firmware variables of the run it was saved from.
@@ -790,6 +798,10 @@ def _up(spec: ImageSpec, run_id: str | None, cold: bool, displays: int = 1,
             qemu_img_overlay(base_dir / "disk.qcow2" if from_base else warm_dir / images.PROVISIONED, disk)
             reflink_copy((base_dir if from_base else warm_dir) / "VARS.qcow2", nvram)
             template = (base_dir / "domain.xml").read_text()
+            if screen:
+                # OpenCore's disk as well: QEMU opens it for writing, so a run of its own each.
+                boot_disk = rd / macos.LOADER
+                qemu_img_overlay(base_dir / macos.LOADER, boot_disk)
         else:
             qemu_img_overlay(warm_dir / "disk.qcow2", disk)
             reflink_copy(warm_dir / "VARS.qcow2", nvram)
@@ -806,7 +818,8 @@ def _up(spec: ImageSpec, run_id: str | None, cold: bool, displays: int = 1,
                                  agent_ports=(run.agent_port, spec.agent_port) if spec.agent_port else None,
                                  sound=spec.sound, displays=displays, resolution=resolution,
                                  memory_mib=spec.memory_mib, vcpus=spec.vcpus,
-                                 shared_memory=shared_memory, vnc_dir=Path(vnc_dir) if vnc_dir else None)
+                                 shared_memory=shared_memory, vnc_dir=Path(vnc_dir) if vnc_dir else None,
+                                 graphics=screen or None, emulator=emulator, boot_disk=boot_disk)
         if cold:
             dom = conn().createXML(xml, 0)
         else:
@@ -820,6 +833,8 @@ def _up(spec: ImageSpec, run_id: str | None, cold: bool, displays: int = 1,
         guest.wait_ssh(run.ssh_port, run.user, timeout=300 if cold else 60)
         if cold:
             guest.wait_ready(run.ssh_port, run.user, spec.cmd(spec.ready))
+            if screen:
+                macos.wait_desktop(dom)
             if fresh:
                 images.provision(spec, run.ssh_port)
             from . import steps

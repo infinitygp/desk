@@ -85,6 +85,9 @@ def processes(run, spec) -> dict[str, float]:
         command = spec.cmd(WINDOWS_PROCESSES)
     elif spec.family == "linux":
         command = "ps -eo comm=,cputimes="
+    elif spec.family == "macos":
+        # BSD ps: no cputimes; the time first, as the path that follows may hold spaces.
+        command = "ps -axo time=,comm="
     else:
         raise DeskError(f"the processes of a {spec.family} guest cannot be listed")
     try:
@@ -97,14 +100,28 @@ def processes(run, spec) -> dict[str, float]:
     used: dict[str, float] = {}
     for line in r.stdout.decode(errors="replace").splitlines():
         # The name may hold spaces (Windows' "Memory Compression", a thread name on Linux).
-        name, _, seconds = line.strip().rpartition("\t" if spec.family == "windows" else " ")
         try:
-            used[name.strip()] = used.get(name.strip(), 0.0) + float(seconds)
+            if spec.family == "macos":
+                clock, _, path = line.strip().partition(" ")
+                name, seconds = path.strip().rpartition("/")[2], bsd_seconds(clock)
+            else:
+                name, _, text = line.strip().rpartition("\t" if spec.family == "windows" else " ")
+                seconds = float(text)
+            used[name.strip()] = used.get(name.strip(), 0.0) + seconds
         except ValueError:
             pass  # a line that is no listing entry (a warning of the shell)
     if not used:
         raise DeskError("the guest's list of processes held nothing readable")
     return used
+
+
+def bsd_seconds(text: str) -> float:
+    """The CPU time of macOS' ps, [[DD-]HH:]MM:SS.ss, in seconds."""
+    days, _, clock = text.rpartition("-")
+    seconds = 0.0
+    for part in clock.split(":"):
+        seconds = seconds * 60 + float(part)
+    return seconds + (int(days) * 86400 if days else 0)
 
 
 def busiest(before: dict[str, float], after: dict[str, float]) -> str:

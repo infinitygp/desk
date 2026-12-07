@@ -6,7 +6,7 @@ from unittest import mock
 from desk import runs
 from desk.config import DeskError
 
-SPEC = SimpleNamespace(name="fedora-44-gnome", memory_mib=4096)
+SPEC = SimpleNamespace(name="fedora-44-gnome", memory_mib=4096, family="linux")
 
 
 class CheckMemory(unittest.TestCase):

@@ -13,7 +13,8 @@ The agent learns the commands from a skill, [skill/SKILL.md](skill/SKILL.md), wh
 People can run the same commands by hand.
 
 - Guests: Fedora, Arch, Debian or Ubuntu with GNOME, KDE Plasma, Xfce, Cinnamon or Hyprland;
-  Windows 11; OpenWrt, which has no desktop.
+  Windows 11; OpenWrt, which has no desktop; macOS 26 (x86-64), made from a VM the host installed
+  with reims-vgpu ([docs/macos.md](docs/macos.md)).
 - Host: x86-64 Arch Linux or Fedora, or a distribution built on them, with KVM; Python 3.11 or
   newer as `/usr/bin/python3`. Each image takes 5-25 GiB. Details:
   [Host requirements](#host-requirements).
@@ -87,6 +88,7 @@ libvirt bindings to run.
 |---|---|---|
 | To start runs | `libvirt` `libvirt-python` `qemu-system-x86` `qemu-hw-display-virtio-vga` `qemu-img` `edk2-ovmf` `passt` `openssh` | `libvirt-daemon-driver-qemu` `python3-libvirt` `qemu-system-x86-core` `qemu-device-display-virtio-vga` `qemu-img` `edk2-ovmf` `passt` `openssh-clients` |
 | To build images | `virt-install` `openssh`; cloud images (`arch`, `debian`, `ubuntu`): `curl` `openssl`; `openwrt`: `curl` `gzip` `gptfdisk` `parted` `libguestfs`; `windows-11`: `curl` `7zip` `libisoburn` | `virt-install` `openssh`; cloud images (`arch`, `debian`, `ubuntu`): `curl` `openssl`; `openwrt`: `curl` `gzip` `gdisk` `parted` `libguestfs`; `windows-11`: `curl` `7zip` `xorriso` |
+| macOS guests | the QEMU of reims-vgpu, named in `config.toml`; `vulkan-tools`; for a fork built here `spice` `libcacard`; for Metal the GPU's Vulkan driver | the QEMU of reims-vgpu, named in `config.toml`; `vulkan-tools`; for a fork built here `spice-server` `libcacard`; for Metal the GPU's Vulkan driver |
 | Single features | `python-pillow` (crops, several monitors), `qemu-hw-display-virtio-gpu-pci` (`--resolution`, `--displays`), `qemu-hw-usb-host` (`usb add`, `up --usb`), `guestfs-tools` (`desk diff`), `gstreamer` `gst-plugins-base` `gst-plugins-good` (`desk record`), `github-cli` (`desk update` from a repository that needs a login) | `python3-pillow`, `qemu-device-display-virtio-gpu-pci`, `qemu-device-usb-host`, `guestfs-tools`, `gstreamer1` `gstreamer1-plugins-base` `gstreamer1-plugins-good`, `gh` |
 
 The user needs `/dev/kvm` (the `kvm` group where it is not open to everybody); VMs run under
@@ -107,6 +109,8 @@ home = "/srv/desk"           # a file system with reflinks (btrfs, XFS) and room
 uri = "qemu:///session"      # the default
 timezone = "Europe/Berlin"   # default: the host's (where /etc/localtime links), else UTC
 layout = "pl"                # us (the default) or pl
+macos_qemu = "/opt/reims-vgpu/qemu/bin/qemu-system-x86_64"   # the fork macOS guests run on; $DESK_MACOS_QEMU wins
+macos_graphics = "vmware-svga"  # or "metal"; default: Metal where Vulkan has a GPU
 ```
 
 Snapshots, warm-ups and `desk diff` copy disks as reflinks; on a file system without them every
@@ -129,6 +133,8 @@ the scenario format, the pitfalls. The files in `docs/` say how desk is built an
   disks, the guest clock, forwarded ports, live views, and the fields of `desk ls --json`.
 - [docs/usb.md](docs/usb.md): host USB devices in a run, and the usbvfiod controller with hubs
   and devices at port paths (`desk up --usbvfiod`, `desk usb add --at`).
+- [docs/macos.md](docs/macos.md): macOS guests on the QEMU of reims-vgpu: what the host provides,
+  images made from a VM installed outside desk, the screen a run gets, and what desk refuses there.
 - [docs/scenarios.md](docs/scenarios.md): how scenario steps behave and why, and the evidence a
   run leaves: its report, the clean-up of idle runs and screen recordings.
 - [docs/observation.md](docs/observation.md): how `desk observe` records inside a Windows guest

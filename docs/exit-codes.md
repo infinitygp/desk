@@ -37,5 +37,5 @@ A command that waits for a lock says who holds it and gives up after a time:
 
 ## Limits in the guest
 
-What a command in the guest may take is enforced in the guest (`timeout`, a watchdog on BusyBox
-and Windows), for `desk exec`, `desk wait --until-exec` and scenario steps alike.
+What a command in the guest may take is enforced in the guest (`timeout`, a watchdog on BusyBox,
+macOS and Windows), for `desk exec`, `desk wait --until-exec` and scenario steps alike.

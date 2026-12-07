@@ -143,7 +143,7 @@ def _action(name: str, check: Callable[[Any], bool], takes: str, reads: Iterable
 # by an observe_start step (start = "step"), stopped by an observe_stop step or when the run ends.
 OBSERVE_KEYS = {"provider", "label", "start", "duration", "max_mb", "process", "options"}
 # Where build artifacts land in the guest.
-GUEST_IN = {"linux": "/tmp/desk", "openwrt": "/tmp/desk", "windows": "C:/Users/tester/desk"}
+GUEST_IN = {"linux": "/tmp/desk", "openwrt": "/tmp/desk", "macos": "/tmp/desk", "windows": "C:/Users/tester/desk"}
 
 
 class StepFailed(Exception):

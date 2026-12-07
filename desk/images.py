@@ -128,6 +128,10 @@ def build(spec: ImageSpec, force: bool = False, promote_it: bool = True) -> str:
     if spec.base:
         raise DeskError(f"{spec.name} is a variant of {spec.base}: "
                         f"build {spec.base}, then `desk image warm {spec.name}`")
+    if spec.installer == "reims-vm":
+        from . import macos
+
+        return macos.build(spec, force=force, promote_it=promote_it)
     name = build_domain_name(spec)
     dom = lookup(name)
     link = BASE / spec.base_name
@@ -725,6 +729,11 @@ def warm(spec: ImageSpec, force: bool = False, promote_it: bool = True) -> str:
     """Boot the base image, provision it and shut it down (the disk cold runs boot), boot that
     disk and save the running, logged-in desktop as a new warm build; returns its version."""
     refuse_derived(spec, "warm")
+    from . import macos
+
+    macos.refuse(spec, f"macOS guests have no warm state: every run of {spec.name} boots cold. To start with "
+                       "software installed, install it in a run and keep its disk as an image of its own: desk image "
+                       "save NAME")
     if not spec.base_xml.exists():
         raise DeskError(f"base image {spec.name} not built yet (desk image build {spec.name})")
     link = WARM / spec.name

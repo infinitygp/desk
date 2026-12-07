@@ -109,6 +109,8 @@ def base_reasons(spec: ImageSpec) -> list[str]:
 
 
 def warm_reasons(spec: ImageSpec) -> list[str]:
+    if spec.family == "macos":
+        return []  # its runs always boot cold
     cur = images.current(WARM / spec.name)
     if cur is None or not (cur / "memory.save").exists():
         return ["no warm state"]
@@ -185,7 +187,7 @@ def _family(base: str, members: list[str], out: Path, dry_run: bool) -> list[str
         busy = None
         for m in members:
             spec = replace(specs[m], base_version=new_base) if new_base else specs[m]
-            if new_base or plan[m]:
+            if (new_base or plan[m]) and spec.family != "macos":
                 try:
                     spec = replace(spec, warm_version=images.warm(spec, promote_it=False))
                 except BaseException:

@@ -122,7 +122,7 @@ def console(run, everything: bool = False) -> list[str]:
     from .clock import guest_since
 
     spec = load_image(run.image)
-    if spec.family == "windows":
+    if spec.family != "linux":
         raise DeskError("desk browser console reads the browsers of Linux guests")
     spec.need_desktop("desk browser")
     r = guest.ssh_run(run.ssh_port, spec.root_user, f"S={int(guest_since(run))} bash -s", input=JOURNAL.encode(),
@@ -137,7 +137,7 @@ class NotLoaded(DeskError):
 
 def _linux(run):
     spec = load_image(run.image)
-    if spec.family == "windows":
+    if spec.family != "linux":
         raise DeskError("desk browser drives Firefox and Chromium on Linux guests")
     spec.need_desktop("desk browser")
     return spec

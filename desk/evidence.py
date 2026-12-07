@@ -237,6 +237,8 @@ def guest_problems(run) -> dict[str, str]:
     from .clock import guest_since, zone
 
     spec = load_image(run.image)
+    if spec.family == "macos":
+        raise DeskError("desk does not read the logs of macOS guests yet")
     since = guest_since(run)
     if spec.family == "windows":
         r = guest.ssh_run(run.ssh_port, spec.root_user, spec.cmd(WINDOWS_SCRIPT.replace("@S@", str(int(since)))),

@@ -66,6 +66,9 @@ def _checked(name: str) -> str:
 
 
 def add(run, size: str, name: str | None = None) -> str:
+    from . import macos
+
+    macos.check_disk(run.graphics)
     size, name = parse(f"{size}:{name}" if name else size)
     dom = run.dom()
     existing = {f.stem for f in directory(run).glob("*.qcow2")} if directory(run).exists() else set()

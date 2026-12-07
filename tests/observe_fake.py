@@ -59,7 +59,7 @@ class FakeRun:
         self.domain = f"desk-{run_id}"
         self.created = time.time() - 60
         self.label, self.timezone, self.layout = "tests", "", ""
-        self.usbvfiod = {}
+        self.usbvfiod, self.graphics = {}, ""
         self.events: list[dict] = []
         self.live = True
 
