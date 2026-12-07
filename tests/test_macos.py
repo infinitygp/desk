@@ -244,8 +244,9 @@ class Commands(unittest.TestCase):
             took = time.monotonic() - t0
             started = [int(p) for p in pids.read_text().split()]
         self.assertEqual((r.returncode, r.stdout, r.stderr), (143, b"", b""))
-        # All of it ends at the TERM, so nothing waits for the KILL 5 s on.
-        self.assertLess(took, 5)
+        # All of it ends at the TERM. Where init reaps orphans (launchd, systemd) the command returns at
+        # once; in a container whose first process does not, their zombies hold the group until the KILL.
+        self.assertLess(took, 10)
         deadline = time.monotonic() + 5
         while any(map(self.alive, started)) and time.monotonic() < deadline:
             time.sleep(0.1)

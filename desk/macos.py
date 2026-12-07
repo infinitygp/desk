@@ -384,7 +384,8 @@ def check(family: str | None) -> tuple[str, list[str]]:
             devices = _vulkan()
         except DeskError as e:
             problems.append(f"macOS runs get Metal here, which runs on Vulkan, and Vulkan does not work ({e}): install "
-                            f"the Vulkan driver of the host's GPU, or set macos_graphics = \"vmware-svga\" in {CONFIG_FILE}")
+                            "vulkan-tools and the Vulkan driver of the host's GPU, or set macos_graphics = "
+                            f"\"vmware-svga\" in {CONFIG_FILE}")
         else:
             gpus = [name for name, kind in devices if kind in GPU_TYPES]
             parts.append(f"Vulkan: {', '.join(name for name, _ in devices)}")
