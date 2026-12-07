@@ -24,10 +24,10 @@ What `desk doctor` checks under "macOS", once the host names a fork:
 
 | Check | Problem and fix |
 |---|---|
-| the fork exists and `--version` runs | missing: the path to set; a library missing: the package with it (`libspice-server.so.1`: Fedora `spice-server`, Arch `spice`; `libcacard.so.0`: `libcacard`) |
-| SELinux, when enforcing | QEMU of a session runs as `svirt_t`, which enters only `qemu_exec_t` and reads the fork's `share/` only as `usr_t`: `chcon -t qemu_exec_t BIN`, `chcon -R -t usr_t SHARE` |
+| the fork exists and `--version` runs | missing: the path to set; not executable: `chmod u+x -- BIN`; a library missing: the package with it (`libspice-server.so.1`: Fedora `spice-server`, Arch `spice`; `libcacard.so.0`: `libcacard`) |
+| SELinux, when enforcing | QEMU of a session runs as `svirt_t`, which enters only `qemu_exec_t` and reads the ROMs and firmware in the fork's `share/qemu` only as `usr_t` (or `virt_content_t`), each file of it: `chcon -t qemu_exec_t -- BIN`, `chcon -R -t usr_t -- SHARE` |
 | the screen runs get | `vulkaninfo` (vulkan-tools) lists the GPUs; without an answer no run starts unless `macos_graphics` names the screen, since no GPU is not the same as not knowing |
-| what Metal needs | kernel 7.2 or newer (older kernels give an AMD GPU wrong guest pages) and `/dev/udmabuf` open to the user; problems only where runs would get Metal |
+| what Metal needs | a Vulkan that answers, asked also where `macos_graphics` forces Metal, and on a host with SELinux a GPU in it: Metal on the CPU (lavapipe) compiles code, which `svirt_t` may not run (`execmem`); kernel 7.2 or newer (older kernels give an AMD GPU wrong guest pages) and `/dev/udmabuf` open to the user. Problems only where runs would get Metal |
 
 A host without a fork has no macOS runs and no problem for lacking one.
 

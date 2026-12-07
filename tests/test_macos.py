@@ -491,14 +491,62 @@ class Doctor(unittest.TestCase):
             self.assertIn("runs get vmware-svga", line)
             self.assertEqual(problems, [])
             # SELinux: QEMU runs as svirt_t, which a file labelled for a home directory does not let in.
-            labels = {fork: "data_home_t", fork.parent.parent / "share" / "qemu": "usr_t"}
-            (fork.parent.parent / "share" / "qemu").mkdir(parents=True)
+            share = fork.parent.parent / "share" / "qemu"
+            share.mkdir(parents=True)
+            (share / "vgabios-vmware.bin").write_bytes(b"rom")
+            labels = {fork: "data_home_t", share: "usr_t", share / "vgabios-vmware.bin": "usr_t"}
             with mock.patch("desk.config.MACOS_QEMU", str(fork)), mock.patch("desk.config.MACOS_SCREEN", "vmware-svga"), \
                     mock.patch("desk.macos._enforcing", return_value=True), \
                     mock.patch("desk.macos._label", side_effect=lambda p: labels[p]):
                 _, problems = macos.check("fedora")
+                self.assertEqual(len(problems), 1)
+                self.assertIn(f"chcon -t qemu_exec_t -- {fork}", problems[0])
+                # A ROM in share/ labelled so as well, its directory not.
+                labels.update({fork: "qemu_exec_t", share / "vgabios-vmware.bin": "data_home_t"})
+                _, problems = macos.check("fedora")
+                self.assertEqual(len(problems), 1)
+                self.assertIn(f"1 files in {share} (vgabios-vmware.bin: data_home_t)", problems[0])
+                self.assertIn(f"chcon -R -t usr_t -- {share.parent}", problems[0])
+
+    def test_a_fork_this_user_may_not_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fork = Path(tmp) / "qemu-system-x86_64"
+            fork.write_text("#!/bin/sh\necho 'QEMU emulator version 11.1.90'\n")
+            fork.chmod(0o644)
+            line, problems = self.check(str(fork))
+            self.assertIn("(not executable)", line)
             self.assertEqual(len(problems), 1)
-            self.assertIn(f"chcon -t qemu_exec_t {fork}", problems[0])
+            self.assertIn(f"chmod u+x -- {fork}", problems[0])
+            with mock.patch("desk.config.MACOS_QEMU", str(fork)), self.assertRaisesRegex(DeskError, "chmod u\\+x --"):
+                macos.qemu()
+
+    def test_metal_however_chosen_needs_a_vulkan_that_works(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fork = Path(tmp) / "qemu"
+            fork.write_text("#!/bin/sh\necho 'QEMU emulator version 11.1.90'\n")
+            fork.chmod(0o755)
+            broken = subprocess.CompletedProcess([], 1, "", "ERROR: vkCreateInstance: Found no drivers!\nCannot create "
+                                                 "Vulkan instance.\nERROR at /build/vulkaninfo.h:627:vkCreateInstance "
+                                                 "failed with ERROR_INCOMPATIBLE_DRIVER\n")
+            real = subprocess.run
+            with mock.patch("desk.config.MACOS_QEMU", str(fork)), mock.patch("desk.config.MACOS_SCREEN", "metal"), \
+                    mock.patch("desk.macos.subprocess.run", side_effect=lambda argv, **kw: broken
+                               if argv[0] == "vulkaninfo" else real(argv, **kw)) as run, \
+                    mock.patch("desk.macos._enforcing", return_value=False):
+                line, problems = macos.check("fedora")
+            self.assertIn("vulkaninfo", [c.args[0][0] for c in run.call_args_list])
+            self.assertIn("runs get metal", line)
+            self.assertEqual(len([p for p in problems if "Vulkan does not work (vulkaninfo failed: vkCreateInstance "
+                                  "failed with ERROR_INCOMPATIBLE_DRIVER)" in p and "vmware-svga" in p]), 1)
+            # A Vulkan on the CPU only: Metal would run there, which SELinux does not let QEMU do.
+            cpu = [("llvmpipe (LLVM 23.1.5, 256 bits)", "PHYSICAL_DEVICE_TYPE_CPU")]
+            for enforcing, expected in ((True, 1), (False, 0)):
+                with self.subTest(enforcing=enforcing), mock.patch("desk.config.MACOS_QEMU", str(fork)), \
+                        mock.patch("desk.config.MACOS_SCREEN", "metal"), mock.patch("desk.macos._vulkan", return_value=cpu), \
+                        mock.patch("desk.macos._enforcing", return_value=enforcing):
+                    line, problems = macos.check("fedora")
+                self.assertIn("Vulkan: llvmpipe", line)
+                self.assertEqual(len([p for p in problems if "execmem" in p]), expected)
 
     def test_metal_needs_the_kernel_and_udmabuf(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -510,6 +558,7 @@ class Doctor(unittest.TestCase):
                 with self.subTest(screen=screen), mock.patch("desk.config.MACOS_QEMU", str(fork)), \
                         mock.patch("desk.macos.UDMABUF", Path(tmp) / "udmabuf"), \
                         mock.patch("desk.config.MACOS_SCREEN", screen), mock.patch("desk.macos._enforcing", return_value=False), \
+                        mock.patch("desk.macos._vulkan", return_value=[("RTX", "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU")]), \
                         mock.patch("desk.macos.os.uname", return_value=SimpleNamespace(release="7.1.3-100.fc44.x86_64")):
                     line, problems = macos.check("fedora")
                 self.assertIn("kernel 7.1 is older than 7.2", line)

@@ -47,26 +47,40 @@ def qemu() -> str:
         raise DeskError(f"macOS guests run on the QEMU of reims-vgpu, and this host names none: {SETUP}; "
                         "docs/macos.md says where it comes from, desk doctor checks it")
     path = Path(named).expanduser()
-    if not (path.is_file() and os.access(path, os.X_OK)):
-        raise DeskError(f"macos_qemu is {named}, which is no executable file: {SETUP}")
+    if not path.is_file():
+        raise DeskError(f"macos_qemu is {named}, which is no file: {SETUP}")
+    if not os.access(path, os.X_OK):
+        raise DeskError(f"macos_qemu is {named}, which this user may not run: chmod u+x -- {path}")
     return str(path)
 
 
-def vulkan_devices() -> list[tuple[str, str]]:
-    """The host's Vulkan devices, (name, type) each, as vulkaninfo lists them."""
+def _vulkan() -> list[tuple[str, str]]:
+    """The host's Vulkan devices, (name, type) each, as vulkaninfo lists them; DeskError with why it
+    lists none."""
     try:
         r = subprocess.run(["vulkaninfo", "--summary"], capture_output=True, text=True, timeout=60)
     except FileNotFoundError:
-        raise DeskError("vulkaninfo is not installed, so desk cannot tell whether this host has a GPU for macOS "
-                        f"guests: install vulkan-tools, or set macos_graphics = \"vmware-svga\" in {CONFIG_FILE}") from None
+        raise DeskError("vulkaninfo is not installed (vulkan-tools)") from None
     except subprocess.TimeoutExpired:
-        raise DeskError("vulkaninfo did not answer within 60 s, so desk cannot tell whether this host has a GPU "
-                        f"for macOS guests; macos_graphics in {CONFIG_FILE} decides without it") from None
+        raise DeskError("vulkaninfo did not answer within 60 s") from None
     if r.returncode != 0:
-        raise DeskError(f"vulkaninfo failed ({r.stderr.strip()[-200:] or f'exit {r.returncode}'}), so desk cannot "
-                        f"tell whether this host has a GPU for macOS guests; macos_graphics in {CONFIG_FILE} decides "
-                        "without it")
-    return parse_vulkan(r.stdout)
+        # Its last line names the error, after the place in vulkaninfo's source it was raised at.
+        said = r.stderr.strip().splitlines()[-1] if r.stderr.strip() else f"exit {r.returncode}"
+        said = re.sub(r"^ERROR at \S+:\d+:", "", said)
+        raise DeskError(f"vulkaninfo failed: {said[-200:]}")
+    devices = parse_vulkan(r.stdout)
+    if not devices:
+        raise DeskError("vulkaninfo lists no device")
+    return devices
+
+
+def vulkan_devices() -> list[tuple[str, str]]:
+    """The host's Vulkan devices, for the choice of a run's screen."""
+    try:
+        return _vulkan()
+    except DeskError as e:
+        raise DeskError(f"{e}, so desk cannot tell whether this host has a GPU for macOS guests: install vulkan-tools "
+                        f"and the GPU's Vulkan driver, or set macos_graphics = \"vmware-svga\" in {CONFIG_FILE}") from None
 
 
 def parse_vulkan(summary: str) -> list[tuple[str, str]]:
@@ -339,18 +353,24 @@ def check(family: str | None) -> tuple[str, list[str]]:
         problems.append(f"macos_qemu names {path}, which does not exist: {SETUP} with the path of the fork's "
                         "bin/qemu-system-x86_64")
         said = "missing"
+    elif not os.access(path, os.X_OK):
+        problems.append(f"macos_qemu names {path}, which this user may not run: chmod u+x -- {path}")
+        said = "not executable"
     else:
         said, problem = _starts(path, family)
         problems += [problem] if problem else []
     parts = [f"fork {path}" + (f" ({said})" if said else "")]
     if path.is_file() and _enforcing():
+        if _label(path) != "qemu_exec_t":
+            problems.append(f"{path} has the SELinux type {_label(path) or 'none'}, which libvirt's QEMU (svirt_t) "
+                            f"cannot run: chcon -t qemu_exec_t -- {path}")
+        # The ROMs and firmware QEMU loads, each of which svirt_t must be let read.
         share = path.parent.parent / "share" / "qemu"
-        for p, want, fix in ((path, ("qemu_exec_t",), f"chcon -t qemu_exec_t {path}"),
-                             (share, ("usr_t", "virt_content_t"), f"chcon -R -t usr_t {share.parent}")):
-            label = _label(p)
-            if p.exists() and label not in want:
-                problems.append(f"{p} has the SELinux type {label or 'none'}, which libvirt's QEMU (svirt_t) cannot "
-                                f"{'run' if p == path else 'read'}: {fix}")
+        unread = [p for p in ([share, *sorted(share.rglob("*"))] if share.is_dir() else [])
+                  if _label(p) not in ("usr_t", "virt_content_t")]
+        if unread:
+            problems.append(f"{len(unread)} files in {share} ({unread[0].name}: {_label(unread[0]) or 'none'}) have a "
+                            f"SELinux type libvirt's QEMU (svirt_t) cannot read: chcon -R -t usr_t -- {share.parent}")
     try:
         screen, why = graphics()
     except DeskError as e:
@@ -358,6 +378,20 @@ def check(family: str | None) -> tuple[str, list[str]]:
     parts.append(f"runs get {screen} ({why})" if screen else "the screen of runs is not known")
     if not screen:
         problems.append(f"no macOS run can start: {why}")
+    if screen == "metal":
+        # Asked even where the host forces Metal, which then chose without Vulkan.
+        try:
+            devices = _vulkan()
+        except DeskError as e:
+            problems.append(f"macOS runs get Metal here, which runs on Vulkan, and Vulkan does not work ({e}): install "
+                            f"the Vulkan driver of the host's GPU, or set macos_graphics = \"vmware-svga\" in {CONFIG_FILE}")
+        else:
+            gpus = [name for name, kind in devices if kind in GPU_TYPES]
+            parts.append(f"Vulkan: {', '.join(name for name, _ in devices)}")
+            if not gpus and _enforcing():
+                problems.append(f"macOS runs get Metal here, and Vulkan has no GPU, so Metal would run on the CPU, whose "
+                                "compiled code SELinux does not let libvirt's QEMU (svirt_t) run (execmem): set "
+                                f"macos_graphics = \"vmware-svga\" in {CONFIG_FILE}")
     m = re.match(r"(\d+)\.(\d+)", os.uname().release)
     kernel = (int(m[1]), int(m[2])) if m else (0, 0)
     udmabuf = UDMABUF
