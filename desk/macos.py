@@ -33,8 +33,10 @@ UDMABUF = Path("/dev/udmabuf")
 # The boot screen (black, the logo, a progress bar) packs into about 0.005 bytes a pixel as PNG, the
 # desktop into 0.1 and more.
 DRAWN = 0.02
-# Seconds from Dock and Finder to the desktop on screen; measured: 13-20 s on vmware-svga.
+# Seconds from Dock and Finder to the desktop on screen; measured: 11-29 s on vmware-svga.
 DESKTOP_WAIT = 180.0
+# Copying a VM's disk (55 GB) took 6 minutes; this only ends a copy that hangs.
+COPY_TIMEOUT = 3 * 3600
 SETUP = f"macos_qemu = \"/path/to/qemu-system-x86_64\" in {CONFIG_FILE} (or $DESK_MACOS_QEMU)"
 
 
@@ -221,8 +223,11 @@ def template(spec: ImageSpec, emulator: str, loader: ET.Element, nvram: ET.Eleme
 
 def _copy(src: Path, dst: Path) -> None:
     # A new image without the VM's snapshots; a running VM's disk is refused (QEMU's lock).
-    r = subprocess.run(["qemu-img", "convert", "-p", "-O", "qcow2", str(src), str(dst)], stderr=subprocess.PIPE,
-                       text=True)
+    try:
+        r = subprocess.run(["qemu-img", "convert", "-p", "-O", "qcow2", str(src), str(dst)], stderr=subprocess.PIPE,
+                           text=True, timeout=COPY_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise DeskError(f"copying {src} did not end within {COPY_TIMEOUT // 3600} h") from None
     if r.returncode != 0:
         raise DeskError(f"copying {src} failed: {r.stderr.strip()[-300:]} (is the VM still running?)")
 

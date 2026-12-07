@@ -164,8 +164,11 @@ def run_selftest(image: str, reboot: bool = False, keep: bool = False, spec: Ima
         print(f"{'PASS' if ok else 'FAIL'}  {name:<34} {time.monotonic() - t0:5.1f}s  {detail}", flush=True)
         return ok
 
-    # Nothing to test is no result rather than a failed one.
+    # Nothing to test is no result rather than a failed one; nor is a host that cannot run it.
     runs.require_build(spec)
+    if spec.family == "macos":
+        macos.qemu()
+        macos.graphics()
     # A build under test (desk maintain) must restore its warm state; so must any image that has
     # a usable one. Only where none is to be had is a cold boot what the step checks.
     cold_reason = runs.cold_reason(spec)

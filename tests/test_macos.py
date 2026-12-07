@@ -572,6 +572,29 @@ class Add(unittest.TestCase):
         self.assertIn("desk maintain --only macos-26", said)
 
 
+class HostCannot(unittest.TestCase):
+    """What the host lacks for macOS is desk's (exit 2), not a failed selftest of the image."""
+
+    def test_selftest_without_a_fork_records_nothing(self):
+        from desk import selftest
+
+        spec = macos_image(self)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("desk.config.BASE", Path(tmp)), \
+                mock.patch("desk.config.MACOS_QEMU", None), mock.patch("desk.maintain.record") as record, \
+                mock.patch("desk.selftest.runs.up") as up:
+            spec.base_xml.parent.mkdir(parents=True)
+            spec.base_xml.write_text("<domain/>")
+            with self.assertRaisesRegex(DeskError, "macos_qemu"):
+                selftest.run_selftest("macos-26")
+        up.assert_not_called()
+        record.assert_not_called()
+
+    def test_a_copy_that_hangs_ends(self):
+        with mock.patch("desk.macos.subprocess.run", side_effect=subprocess.TimeoutExpired("qemu-img", 1)), \
+                self.assertRaisesRegex(DeskError, "did not end within 3 h"):
+            macos._copy(Path("/vm/disk.qcow2"), Path("/base/disk.qcow2"))
+
+
 class ColdAlways(unittest.TestCase):
     def test_runs_say_why_they_boot_cold(self):
         self.assertEqual(runs.cold_reason(macos_image(self)), "macOS guests always boot cold")

@@ -82,8 +82,9 @@ save`, which copies OpenCore's disk along.
 `prepare_domain_xml` with `graphics` (`virt._macos`) keeps the template's QEMU arguments, which it
 drops for every other guest, and gives the run:
 
-- `<ps2 state='off'/>`: macOS has no PS/2 driver, and with the PS/2 keyboard libvirt gives q35,
-  keys sent without a device land there;
+- `<ps2 state='off'/>`: macOS has no PS/2 driver, and a domain whose only keyboard is PS/2 (desk
+  leaves out the USB one where there is a PS/2 one, for Windows) gets no key through; without the
+  PS/2 devices libvirt gives q35 the USB keyboard and tablet are all there is;
 - a `qemu-xhci` of `ports='7'`: behind 15+15 ports macOS lists no USB device, and the keyboard and
   tablet are lost;
 - its RAM as a shared memfd, allocated at the start (`<allocation mode='immediate'>`): under
@@ -117,7 +118,7 @@ vCPUs, 8 GiB), from the start of the domain:
 | a host busy with other runs (load 15-21) | 161 s | 166 s | 195 s | 333 s |
 
 `desk up` waits for SSH, then for Dock and Finder (`ready`), then for the desktop on the screen:
-Dock and Finder run 13-20 s before macOS draws them, and the boot screen holds still meanwhile,
+Dock and Finder run 11-29 s before macOS draws them, and the boot screen holds still meanwhile,
 so a still screen alone is no desktop. The boot screen (black, the logo, a progress bar) packs into
 about 0.005 bytes a pixel as PNG, the desktop into 0.1 and more; desk waits for a screen over 0.02
 and then for three equal frames a second apart (`macos.wait_desktop`, at most 180 s).
