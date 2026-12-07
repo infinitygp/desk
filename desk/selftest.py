@@ -255,15 +255,17 @@ def run_selftest(image: str, reboot: bool = False, keep: bool = False, spec: Ima
         return f"new boot ready in {took:.0f}s, a11y works{note}"
 
     def time_limit():
-        # A command and what it started in the background, over their limit: all of them end.
+        # A command and what it started in the background, one of them deaf to TERM, over their
+        # limit: all of them end, that one by the KILL 5 s on, before the command returns.
         t0 = time.monotonic()
-        r = guest.ssh_run(run.ssh_port, run.user, guest.command(spec, ["sleep 301 & sleep 302 & sleep 303"], limit=2),
-                          capture=True, timeout=60)
+        r = guest.ssh_run(run.ssh_port, run.user, guest.command(
+            spec, ["(trap '' TERM; exec sleep 304) & sleep 301 & sleep 302 & sleep 303"], limit=2),
+            capture=True, timeout=60)
         took = time.monotonic() - t0
-        _check(r.returncode == 143 and took < 20, f"exit {r.returncode} after {took:.0f} s instead of 143 after 2 s")
-        left = guest.ssh_run(run.ssh_port, run.user, "pgrep -fl 'sleep 30[123]'", capture=True, timeout=30)
+        _check(r.returncode == 143 and took < 20, f"exit {r.returncode} after {took:.0f} s instead of 143 after 7 s")
+        left = guest.ssh_run(run.ssh_port, run.user, "pgrep -fl 'sleep 30[1234]'", capture=True, timeout=30)
         _check(left.returncode == 1, f"still running: {left.stdout.decode(errors='replace').strip() or left.returncode}")
-        return f"stopped after {took:.0f} s with what it started"
+        return f"stopped after {took:.0f} s with what it started, a child deaf to TERM too"
 
     def click_menu():
         dom = run.dom()

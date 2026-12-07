@@ -130,10 +130,13 @@ a minute or more after the desktop appears, on all four vCPUs at first.
 
 Commands run in bash 3.2 whatever the account's login shell (zsh for `desk`, sh for root). macOS
 has neither `timeout` nor `setsid`, so the time limit uses job control: `set -m` puts the command
-in a process group of its own, and a watchdog in another one sends the group TERM, then KILL
-after 5 s; what the command started in the background ends with it. The shell's own job notices
-go to a stderr that is dropped, the command's to the session's. `desk selftest` tries it in the
-guest every time.
+in a process group of its own, and a watchdog in another one sends the group TERM, then KILL to
+what is left 5 s later; what the command started in the background ends with it. Once it has
+fired, the watchdog ignores TERM, so the end of the command's first process does not call it off
+while a child that ignores TERM goes on, and the shell waits for it: the command returns once its
+whole group is gone, at once when all of it ends at the TERM. The shell's own job notices go to a
+stderr that is dropped, the command's to the session's. `desk selftest` tries it in the guest
+every time.
 
 ## What macOS guests do not have
 

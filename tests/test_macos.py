@@ -244,11 +244,29 @@ class Commands(unittest.TestCase):
             took = time.monotonic() - t0
             started = [int(p) for p in pids.read_text().split()]
         self.assertEqual((r.returncode, r.stdout, r.stderr), (143, b"", b""))
-        self.assertLess(took, 10)
+        # All of it ends at the TERM, so nothing waits for the KILL 5 s on.
+        self.assertLess(took, 5)
         deadline = time.monotonic() + 5
         while any(map(self.alive, started)) and time.monotonic() < deadline:
             time.sleep(0.1)
         self.assertEqual([p for p in started if self.alive(p)], [])
+
+    def test_what_ignores_term_is_killed_before_the_command_returns(self):
+        # The leader ends at the TERM and its child, which ignores it, is left: the end of the
+        # leader does not call the watchdog off, whose KILL ends the child.
+        with tempfile.TemporaryDirectory() as tmp:
+            pids = Path(tmp) / "pids"
+            command = guest.macos_command([f"(trap '' TERM; exec sleep 300) & echo $! >> {pids}; sleep 301"], limit=1)
+            t0 = time.monotonic()
+            r = self.run_here(command)
+            took = time.monotonic() - t0
+            child = int(pids.read_text())
+        self.assertEqual((r.returncode, r.stderr), (143, b""))
+        self.assertTrue(5 < took < 15, took)
+        deadline = time.monotonic() + 2
+        while self.alive(child) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(self.alive(child))
 
     def test_output_input_environment_and_exit_code_go_through(self):
         r = self.run_here(guest.macos_command(["read line; echo \"$line $X\"; echo oops >&2; exit 7"], env={"X": "y"},
