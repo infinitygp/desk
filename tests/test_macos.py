@@ -371,7 +371,8 @@ class Refused(unittest.TestCase):
             cli.cmd_clock(SimpleNamespace(run=None, step=None, value="+3d", timeout=60))
 
     def test_snapshots(self):
-        for call in (lambda: snapshot.save(self.run, "s"), lambda: snapshot.restore(self.run, "s")):
+        for call in (lambda: snapshot.save(self.run, "s"), lambda: snapshot.restore(self.run, "s"),
+                     lambda: snapshot.listing(self.run), lambda: snapshot.delete(self.run, "s")):
             with self.subTest(call=call), self.assertRaisesRegex(DeskError, "macOS runs have no snapshots.*desk image save"):
                 call()
 

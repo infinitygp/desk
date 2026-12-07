@@ -24,6 +24,7 @@ desk down
   (`cmd` is Command, `alt` Option), `exec` (bash 3.2; `--root` as root; the time limit ends what
   the command started too), `push`, `pull`, `ssh`, `view`, `wait`, `forward`, `reboot`, `record`,
   `down`.
+- Scenario files have not been tried on macOS yet: their steps use the commands above.
 - Every run boots cold; there are no snapshots and no warm state. To start from a state with
   software installed, prepare a run and keep its disk: `desk image save NAME RUN` (SKILL.md,
   "Derived images").

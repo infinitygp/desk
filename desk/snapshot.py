@@ -46,10 +46,14 @@ def _resume(run, memory: Path) -> None:
                         f"time desk clock set ({unset}); set it again with desk clock")
 
 
-def _no_snapshots(run) -> None:
+def _macos(run) -> None:
     if run.graphics in MACOS_GRAPHICS:
         raise DeskError(f"macOS runs have no snapshots (run {run.id}): every macOS run boots cold, and desk image save "
                         "keeps the disk of a prepared run as an image that runs start from")
+
+
+def _no_snapshots(run) -> None:
+    _macos(run)
     if run.usbvfiod:
         raise DeskError(f"snapshots are not made of runs with the usbvfiod controller (run {run.id}): the controller "
                         "was added to the running guest, so the domain definition a restore starts from does not hold "
@@ -152,6 +156,7 @@ def restore(run, name: str) -> float:
 
 
 def listing(run) -> list[dict]:
+    _macos(run)
     out = []
     for d in sorted(_dir(run).glob("*/meta.json")) if _dir(run).exists() else []:
         if not NAME.fullmatch(d.parent.name):
@@ -163,6 +168,7 @@ def listing(run) -> list[dict]:
 
 
 def delete(run, name: str) -> None:
+    _macos(run)
     d = _dir(run, name)
     if not d.exists():
         raise DeskError(f"no snapshot {name}")

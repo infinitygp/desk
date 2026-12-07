@@ -108,14 +108,10 @@ The device's option ROM (`romfile=`) is not passed either.
 ## Starting
 
 macOS runs always boot cold: there is no warm state and no snapshot, also with SVGA, where a
-saved state would restore. `desk up` measured with SVGA on a nested KVM host without a GPU (4
-vCPUs, 8 GiB), from the start of the domain:
-
-| `desk up` | SSH | Dock and Finder | desktop on screen | calm |
-|---|---|---|---|---|
-| a quiet host, the image's disk in the page cache | 30 s | 32 s | 57 s | 111 s |
-| the image's disk not in the page cache yet | 66 s | 73 s | 91 s | 166 s |
-| a host busy with other runs (load 15-21) | 161 s | 166 s | 195 s | 333 s |
+saved state would restore. Six starts of `desk up` with SVGA on a nested KVM host without a GPU
+(4 vCPUs, 8 GiB) took from the start of the domain 30-161 s to SSH, 57-195 s to the desktop on
+the screen and 111-333 s to a calm guest, when the run is handed over. The slowest start was the
+one during which other runs loaded the host (load 15-21); the rest of the spread is not explained.
 
 `desk up` waits for SSH, then for Dock and Finder (`ready`), then for the desktop on the screen:
 Dock and Finder run 11-29 s before macOS draws them, and the boot screen holds still meanwhile,
