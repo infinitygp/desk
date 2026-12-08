@@ -133,7 +133,9 @@ libvirt's log of each run; desk's reports never hold the domain. The firmware is
 without Secure Boot, chosen by libvirt: QEMU under `svirt_t` cannot read one kept in a home
 directory, and macOS boots from OpenCore with any variables. Both disks are on SATA, OpenCore's
 first with `boot order='1'`: NVMe, which reims-ctl uses, cannot be saved by libvirt, and with memory
-preallocated SATA came within seconds of reims-ctl's start.
+preallocated SATA came within seconds of reims-ctl's start. They say they are solid-state
+(`rotation_rate='1'`): a SATA disk of unknown rotation is a hard disk to macOS, whose APFS then
+defragments it in the background (`apfsd`).
 
 Everything installed later is kept with `desk image save`, which copies both OpenCore images along.
 

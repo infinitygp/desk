@@ -204,7 +204,9 @@ def template(spec: ImageSpec, emulator: str, loader: ET.Element, nvram: ET.Eleme
         disk = ET.SubElement(devices, "disk", type="file", device="disk")
         ET.SubElement(disk, "driver", name="qemu", type="qcow2", discard="unmap")
         ET.SubElement(disk, "source", file=str(source))
-        ET.SubElement(disk, "target", dev=dev, bus="sata")
+        # A solid-state disk: a SATA disk of unknown rotation is a hard disk to macOS, whose APFS then
+        # defragments it in the background.
+        ET.SubElement(disk, "target", dev=dev, bus="sata", rotation_rate="1")
         if dev == "sda":
             ET.SubElement(disk, "boot", order="1")
     ET.SubElement(devices, "controller", type="usb", model="qemu-xhci", ports="7")

@@ -71,8 +71,8 @@ class Template(unittest.TestCase):
         root = ET.fromstring(template(self))
         disks = root.findall("devices/disk")
         self.assertEqual([(d.find("source").get("file").rsplit("/", 1)[1], d.find("target").get("bus"),
-                           d.find("boot") is not None) for d in disks],
-                         [("opencore.qcow2", "sata", True), ("disk.qcow2", "sata", False)])
+                           d.find("target").get("rotation_rate"), d.find("boot") is not None) for d in disks],
+                         [("opencore.qcow2", "sata", "1", True), ("disk.qcow2", "sata", "1", False)])
         self.assertEqual(root.findtext("os/loader"), "/fw/OVMF_CODE_4M.qcow2")
         self.assertTrue(root.findtext("os/nvram").endswith("/VARS.qcow2"))
         # Per-device boot order and <os><boot> do not go together; the machine type stays the plain one.
