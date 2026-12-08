@@ -520,9 +520,13 @@ def build(spec: ImageSpec, force: bool = False, promote_it: bool = True) -> str:
         facts = _finish(vspec, name, logs, times)
         images._seal(vspec, {"reims_ctl": _ctl("--version").strip(), **facts, "minutes": {
             k: round(v / 60, 1) for k, v in times.items()}})
-    except BaseException:
-        _stop(name, logs)
+    except BaseException as e:
+        shot = _stop(name, logs)
         shutil.rmtree(vspec.base_dir, ignore_errors=True)
+        if isinstance(e, DeskError) and shot and "the last screen" not in str(e):
+            raise DeskError(f"{e} (the last screen: {shot})") from None
+        if shot:
+            print(f"[desk] the last screen: {shot}", file=sys.stderr)
         raise
     finally:
         try:
@@ -535,21 +539,23 @@ def build(spec: ImageSpec, force: bool = False, promote_it: bool = True) -> str:
     return str(vspec.base_version)
 
 
-def _stop(name: str, logs: Path | None) -> None:
-    """Take a build's VM down, keeping its last screen in LOGS."""
+def _stop(name: str, logs: Path | None) -> Path | None:
+    """Take a build's VM down, keeping its last screen in LOGS; that screenshot, if there was one."""
     from .virt import lookup
 
     dom = lookup(name)
+    shot = None
     if dom is None:
-        return
+        return None
     try:
         if dom.isActive():
             if logs:
-                (logs / "failed.png").write_bytes(display.screenshot(dom))
-                print(f"[desk] screen at the end: {logs / 'failed.png'}", flush=True)
+                shot = logs / "failed.png"
+                shot.write_bytes(display.screenshot(dom))
             dom.destroy()
     except Exception as e:  # noqa: BLE001 - it may have stopped meanwhile
         print(f"[desk] warning: {name}: {e}", file=sys.stderr)
+    return shot if shot and shot.is_file() else None
 
 
 def _domain(spec: ImageSpec, name: str, port: int, logs: Path, installer: Path | None = None) -> str:

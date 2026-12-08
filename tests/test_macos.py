@@ -427,6 +427,21 @@ class Build(unittest.TestCase):
         self.assertEqual(self.ctl[-1], "delete")
         self.assertFalse(any((self.tmp / "cache").iterdir()))
 
+    def test_a_step_that_fails_after_the_install_names_the_screen_it_ended_on(self):
+        # The first login, install.sh, the checks: their errors get the screen of the VM they stop.
+        def finish(spec, name, logs, times):
+            self.created = True
+            raise DeskError("the image lacks SIP: 'disabled'")
+
+        with mock.patch("desk.macos._install"), mock.patch("desk.macos._finish", finish), \
+                mock.patch("desk.macos.display.screenshot", return_value=png(1280, 800, 9000)), \
+                self.assertRaisesRegex(DeskError, r"the image lacks SIP: 'disabled' \(the last screen: "
+                                                  r".*/logs/build-macos-26/\d{8}-\d{6}/failed\.png\)") as e:
+            images.build(macos_image(self))
+        self.assertTrue(Path(str(e.exception).rsplit(" ", 1)[1].rstrip(")")).is_file())
+        self.assertFalse((self.tmp / "base" / "macos-26").exists())
+        self.dom.destroy.assert_called_once()
+
     def test_what_the_build_keeps(self):
         with mock.patch("desk.macos._install"), \
                 mock.patch("desk.macos._finish", return_value={"macos": "26.7.3 25G342"}):
