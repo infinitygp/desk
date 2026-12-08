@@ -672,7 +672,9 @@ def _finish(spec: ImageSpec, name: str, logs: Path, times: dict[str, float]) -> 
         if not images._boot_and_wait_ssh(dom, port, spec, logs, timeout=FIRST_BOOT_WAIT):
             raise DeskError(f"the installed system went away while booting; last screen: {logs / 'last-boot.png'}")
         guest.wait_ready(port, spec.user, spec.cmd(spec.ready))
-        wait_desktop(dom)
+        # The account's first login sets up its Dock and caches: minutes on a busy host, where a run's
+        # takes seconds.
+        wait_desktop(dom, timeout=FIRST_BOOT_WAIT)
     with phase("Command Line Tools and desk's helper (install.sh)", times):
         helper = next((spec.path(f) for f in spec.unattend_files or [] if Path(f).name == "axdump.swift"), None)
         if helper is None:
