@@ -6,9 +6,10 @@ Part of the desk skill ([SKILL.md](SKILL.md)); the commands and pitfalls there a
 
 `macos-26` is macOS 26 for Intel Macs (x86-64) on the QEMU of reims-vgpu, logged in as `desk`
 (password `desk`, `sudo` without one), with the Xcode Command Line Tools (`clang`, `swift`,
-`lipo`): it builds universal binaries and runs their x86_64 part, not their arm64 one. The image is
-the host's own, made from a VM the user installed outside desk: when `desk image list` does not
-show it, desk cannot build it on its own; tell the user.
+`lipo`): it builds universal binaries and runs their x86_64 part, not their arm64 one. desk installs
+it on a host that has reims-vgpu's QEMU and reims-ctl (`desk doctor`, its macOS line): `desk maintain
+--only macos-26` builds and selftests it in about an hour. Where `desk image list` does not show it
+and the host has no reims-ctl, tell the user.
 
 ```bash
 desk up macos-26                              # boots cold every time: ~1 min to the desktop, then until calm

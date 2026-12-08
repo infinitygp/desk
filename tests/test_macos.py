@@ -172,51 +172,283 @@ class ReimsCommand(unittest.TestCase):
             macos.qemu_args("reims-ctl started mac\n")
 
 
+def png(width: int, height: int, size: int, fill: int = 0) -> bytes:
+    """A screenshot as far as desk looks at one: its size, and how many bytes it packs into."""
+    return b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + width.to_bytes(4, "big") + height.to_bytes(4, "big") \
+        + bytes([fill]) * size
+
+
+def unpack(package: bytes) -> dict[str, bytes]:
+    """The files of a flat package (xar): the TOC, zlib-packed after the header, says where each is."""
+    import zlib
+
+    assert package[:4] == b"xar!"
+    header, packed = int.from_bytes(package[4:6], "big"), int.from_bytes(package[8:16], "big")
+    toc = ET.fromstring(zlib.decompress(package[header:header + packed]))
+    heap = package[header + packed:]
+    files = {}
+
+    def walk(el, prefix):
+        for f in el.findall("file"):
+            name = prefix + f.findtext("name")
+            data = f.find("data")
+            if data is not None:
+                offset, length = int(data.findtext("offset")), int(data.findtext("length"))
+                files[name] = heap[offset:offset + length]
+            walk(f, name + "/")
+    walk(toc.find("toc"), "")
+    return files
+
+
+def cpio(archive: bytes) -> dict[str, tuple[int, bytes]]:
+    """The entries of an odc cpio archive: name, mode and data."""
+    entries, at = {}, 0
+    while True:
+        assert archive[at:at + 6] == b"070707"
+        mode = int(archive[at + 18:at + 24], 8)
+        namesize, filesize = int(archive[at + 59:at + 65], 8), int(archive[at + 65:at + 76], 8)
+        name = archive[at + 76:at + 76 + namesize - 1].decode()
+        data = archive[at + 76 + namesize:at + 76 + namesize + filesize]
+        at += 76 + namesize + filesize
+        if name == "TRAILER!!!":
+            return entries
+        entries[name] = (mode, data)
+
+
+class Package(unittest.TestCase):
+    def test_a_product_archive_whose_component_runs_the_scripts(self):
+        import gzip
+
+        files = unpack(macos.flat_package("local.desk.provision", {"postinstall": (0o100755, b"#!/bin/sh\n"),
+                                                                   "firstboot.sh": (0o100755, b"echo hi\n")}))
+        self.assertEqual(set(files), {"Distribution", "desk.pkg/PackageInfo", "desk.pkg/Scripts"})
+        distribution = ET.fromstring(files["Distribution"])
+        self.assertEqual([r.text for r in distribution.iter("pkg-ref") if r.text], ["#desk.pkg"])
+        info = ET.fromstring(files["desk.pkg/PackageInfo"])
+        self.assertEqual(info.get("identifier"), "local.desk.provision")
+        self.assertEqual(info.find("scripts/postinstall").get("file"), "./postinstall")
+        scripts = cpio(gzip.decompress(files["desk.pkg/Scripts"]))
+        self.assertEqual(scripts, {".": (0o040755, b""), "./firstboot.sh": (0o100755, b"echo hi\n"),
+                                   "./postinstall": (0o100755, b"#!/bin/sh\n")})
+
+    def test_the_toc_checksum_leads_the_heap(self):
+        import hashlib
+
+        package = macos.flat_package("x", {"postinstall": (0o100755, b"")})
+        packed = int.from_bytes(package[8:16], "big")
+        self.assertEqual(package[28 + packed:28 + packed + 20], hashlib.sha1(package[28:28 + packed]).digest())
+
+    def test_kcpassword(self):
+        # The bytes of the file that logged macOS 26.7.3 in automatically when it was tried by hand.
+        self.assertEqual(macos.kcpassword("desk"), bytes.fromhex("19ec2148d2bcddeaa3b91f7d"))
+        self.assertEqual(len(macos.kcpassword("a" * 11)), 12)
+        self.assertEqual(len(macos.kcpassword("a" * 12)), 24)
+
+    def test_the_files_of_the_install_are_filled_in(self):
+        spec = macos_image(self)
+        with mock.patch("desk.images._pubkey", return_value="ssh-ed25519 AAAA desk\n"):
+            files = macos._files(spec, 4321, "t0k")
+        recovery = files["recovery.sh"].decode()
+        self.assertIn(":4321/t0k\"", recovery)
+        self.assertIn(f"want={128 << 30}", recovery)
+        scripts = cpio(__import__("gzip").decompress(unpack(files["desk.pkg"])["desk.pkg/Scripts"]))
+        firstboot = scripts["./firstboot.sh"][1].decode()
+        self.assertIn("echo 'ssh-ed25519 AAAA desk'", firstboot)
+        self.assertIn("-password 'desk'", firstboot)
+        self.assertIn(f"echo '{__import__('base64').b64encode(macos.kcpassword('desk')).decode()}' | base64 -D",
+                      firstboot)
+        self.assertIn(":4321/t0k/firstboot", firstboot)
+        self.assertNotRegex(recovery + firstboot + scripts["./postinstall"][1].decode(), "@[A-Z_]+@")
+
+
+class Reports(unittest.TestCase):
+    def test_files_go_out_and_logs_come_in(self):
+        import urllib.request
+
+        with tempfile.TemporaryDirectory() as tmp:
+            reports = macos.Reports({"recovery.sh": b"echo hi\n"}, Path(tmp))
+            self.addCleanup(reports.close)
+            url = f"http://127.0.0.1:{reports.port}/{reports.token}"
+            self.assertEqual(urllib.request.urlopen(f"{url}/recovery.sh", timeout=10).read(), b"echo hi\n")
+            self.assertEqual(reports.fetched, {"recovery.sh"})
+            # Another guest reaches the host's loopback too, but not the build's token.
+            for wrong in (f"{url}/other", f"http://127.0.0.1:{reports.port}/recovery.sh"):
+                with self.subTest(wrong=wrong), self.assertRaises(urllib.error.HTTPError) as missing:
+                    urllib.request.urlopen(wrong, timeout=10)
+                missing.exception.close()
+            self.assertEqual((reports.said("firstboot"), reports.ended("firstboot")), ("", ""))
+            urllib.request.urlopen(urllib.request.Request(f"{url}/firstboot", data=b"one\ndesk: done\n"), timeout=10)
+            self.assertEqual((reports.said("firstboot"), reports.ended("firstboot")), ("desk: done", "desk: done"))
+            self.assertEqual((Path(tmp) / "firstboot.log").read_bytes(), b"one\ndesk: done\n")
+
+    def test_a_failure_is_seen_wherever_it_is_in_the_log(self):
+        reports = SimpleNamespace(latest={"recovery": "erasing disk0\n", "firstboot": (
+            "desk: first boot\n+ createhomedir -c -u desk\ndesk: failed: line 38: createhomedir -c -u desk\n"
+            "++ route -n get default\n+ curl -fsS http://10.0.2.2:1/t/firstboot\n")})
+        reports.ended = lambda name: macos.Reports.ended(reports, name)
+        with self.assertRaisesRegex(DeskError, r"failed in its firstboot script: line 38: createhomedir -c -u desk "
+                                               r"\(its log: /logs/firstboot\.log\)"):
+            macos.failed(reports, Path("/logs"))
+        reports.latest["firstboot"] = "desk: first boot\n"
+        macos.failed(reports, Path("/logs"))
+
+
+class ReimsCtl(unittest.TestCase):
+    """reims-ctl runs with desk's files and the host's fork, and ends with all it started."""
+
+    def ctl(self, script: str, tmp: str, *args: str, timeout: float = 30) -> str:
+        ctl = Path(tmp) / "reims-ctl"
+        ctl.write_text("#!/bin/sh\n" + script)
+        ctl.chmod(0o755)
+        with mock.patch("desk.config.MACOS_CTL", str(ctl)), mock.patch("desk.macos.qemu", lambda: "/fork/qemu"), \
+                mock.patch("desk.config.CACHE", Path(tmp) / "cache"):
+            return macos._ctl(*args, timeout=timeout)
+
+    def test_its_files_and_qemu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = self.ctl('echo "$1 $REIMS_CTL_QEMU $REIMS_CTL_DATA_DIR $REIMS_CTL_CONFIG_DIR"', tmp, "list")
+        self.assertEqual(out.split(), ["list", "/fork/qemu", f"{tmp}/cache/reims-ctl/data",
+                                       f"{tmp}/cache/reims-ctl/config"])
+
+    def test_a_failure_says_why_without_the_smc_key(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(DeskError) as e:
+            self.ctl(f"echo \"-device 'isa-applesmc,osk={KEY}' refused\" >&2; exit 3", tmp, "command")
+        self.assertIn("reims-ctl command failed (exit 3)", str(e.exception))
+        self.assertNotIn(KEY, str(e.exception))
+
+    def test_over_its_limit_it_ends_with_what_it_started(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pid = Path(tmp) / "child"
+            with self.assertRaisesRegex(DeskError, "reims-ctl create did not end within"):
+                self.ctl(f"sleep 300 & echo $! > {pid}; sleep 301", tmp, "create", timeout=1)
+            child = int(pid.read_text())
+        deadline = time.monotonic() + 5
+        while Commands.alive(child) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(Commands.alive(child))
+
+
+class Steps(unittest.TestCase):
+    """A step of a build waits for its screen within a limit, and keeps the last screenshot."""
+
+    def test_a_screen_that_comes(self):
+        dom = mock.Mock()
+        dom.isActive.return_value = True
+        shots = [png(1280, 800, 5000), png(1280, 800, 30000, 1), png(1280, 800, 30000, 1)]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("desk.macos.display.screenshot", side_effect=shots), \
+                mock.patch("desk.macos.time.sleep"):
+            macos.wait_for(dom, "macOS Recovery", macos.drawn_and_still(), 60, Path(tmp))
+            self.assertEqual((Path(tmp) / "last.png").read_bytes(), shots[-1])
+
+    def test_a_screen_that_does_not_come_ends_the_build_with_the_last_one(self):
+        dom = mock.Mock()
+        dom.isActive.return_value = True
+        clock = iter(range(0, 10000, 30))
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch("desk.macos.display.screenshot", return_value=png(1280, 800, 4000)), \
+                mock.patch("desk.macos.time.sleep"), mock.patch("desk.macos.time.monotonic", lambda: next(clock)):
+            with self.assertRaisesRegex(DeskError, rf"macOS Recovery did not come within 10 min; the last screen: "
+                                                   rf"{tmp}/last\.png"):
+                macos.wait_for(dom, "macOS Recovery", macos.drawn_and_still(), 600, Path(tmp))
+            self.assertTrue((Path(tmp) / "last.png").is_file())
+
+
+class Settle(unittest.TestCase):
+    def test_until_the_guest_stays_calm(self):
+        spec = macos_image(self)
+        with mock.patch("desk.calm.watch", side_effect=[(1.6, 3.0), (0.9, 2.5), (0.4, 1.2)]) as watch:
+            macos.settle(None, spec)
+        self.assertEqual(watch.call_count, 3)
+        self.assertEqual(watch.call_args.args[1], 120)
+
+    def test_a_guest_that_does_not_settle_is_left_to_the_selftest(self):
+        clock = iter(range(0, 100000, 600))
+        with mock.patch("desk.calm.watch", return_value=(1.5, 3.0)), \
+                mock.patch("desk.macos.time.monotonic", lambda: next(clock)), mock.patch("sys.stderr") as err:
+            macos.settle(None, macos_image(self))
+        self.assertIn("still working after 30 min", "".join(c.args[0] for c in err.write.call_args_list))
+
+
 class Build(unittest.TestCase):
+    """A build of the image, with reims-ctl, libvirt and the guest played by the test."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
-        vm = self.tmp / "vm"
-        (vm / "logs").mkdir(parents=True)
-        (vm / "vm.toml").write_text('disk = "disk.qcow2"\n[q35]\nopencore = "opencore.qcow2"\n')
-        (vm / "logs" / "qemu.log").write_text(LOG)
-        for f in ("disk.qcow2", "opencore.qcow2"):
-            (vm / f).write_bytes(f.encode())
         (self.tmp / "VARS").write_bytes(b"vars")
-        self.vm = vm
-        for target, value in (("desk.config.BASE", self.tmp / "base"),
+        self.ctl = []
+        self.dom = mock.Mock()
+        self.dom.isActive.return_value = True
+        conn = mock.Mock()
+        self.created = False
+        conn.createXML.side_effect = lambda *a: (setattr(self, "created", True), self.dom)[1]
+        for target, value in (("desk.config.BASE", self.tmp / "base"), ("desk.config.CACHE", self.tmp / "cache"),
+                              ("desk.config.LOGS", self.tmp / "logs"),
                               ("desk.macos.qemu", lambda: "/fork/qemu-system-x86_64"),
+                              ("desk.macos.reims_ctl", lambda: "/fork/reims-ctl"),
+                              ("desk.macos._ctl", self.reims_ctl),
                               ("desk.macos._firmware", lambda emulator: macos.firmware_of(ET.fromstring(
                                   FIRMWARE.format(vars=self.tmp / "VARS")))),
-                              ("desk.macos._copy", lambda src, dst: dst.write_bytes(src.read_bytes()))):
+                              ("desk.macos._copy", lambda src, dst: dst.write_bytes(src.read_bytes())),
+                              ("desk.macos.subprocess.run", lambda argv, **kw: Path(argv[-2 if argv[-1].endswith("G")
+                                                                                          else -1]).write_bytes(b"")),
+                              ("desk.virt.conn", lambda: conn),
+                              ("desk.virt.lookup", lambda name: self.dom if self.created else None),
+                              ("desk.virt.free_port", lambda: 2222), ("desk.images._pubkey", lambda: "ssh-ed25519 K"),
+                              ("desk.macos.time.sleep", lambda s: None), ("sys.stdout", mock.Mock())):
             patch = mock.patch(target, value)
             patch.start()
             self.addCleanup(patch.stop)
 
-    def test_a_build_of_the_vms_disks(self):
-        spec = replace(macos_image(self), reims_vm=str(self.vm))
-        with mock.patch("sys.stdout"):
-            version = images.build(spec)
-        build = config.BASE / f"macos-26.{version}"
-        self.assertEqual((config.BASE / "macos-26").resolve(), build.resolve())
-        self.assertEqual({p.name for p in build.iterdir()},
-                         {"disk.qcow2", "opencore.qcow2", "VARS.qcow2", "domain.xml", "meta.json"})
-        self.assertEqual((build / "VARS.qcow2").read_bytes(), b"vars")
+    def reims_ctl(self, *args, timeout=0):
+        self.ctl.append(args[0])
+        if args[0] == "create":
+            work = Path(args[args.index("--dir") + 1])
+            work.mkdir(parents=True)
+            (work / "opencore.qcow2").write_bytes(b"svga")
+            (work / "installer.img").write_bytes(b"recovery")
+        elif args[0] == "set":
+            (self.tmp / "cache" / args[1] / "opencore.qcow2").write_bytes(b"metal")
+        return LOG if args[0] == "command" else "reims-ctl 2026-12-06.52b2a7a\n"
+
+    def test_recovery_that_never_shows_ends_the_build_with_its_last_screen_and_switches_nothing(self):
+        clock = iter(range(0, 100000, 30))
+        with mock.patch("desk.macos.display.screenshot", return_value=png(1280, 800, 4000)), \
+                mock.patch("desk.macos.time.monotonic", lambda: next(clock)), \
+                self.assertRaisesRegex(DeskError, r"macOS Recovery did not come within 10 min; the last screen: "
+                                                  r".*/logs/build-macos-26/\d{8}-\d{6}/last\.png") as e:
+            images.build(macos_image(self))
+        self.assertTrue(Path(str(e.exception).rsplit(" ", 1)[1]).is_file())
+        # Nothing is switched to, nothing of the build is left but its screens, and the VM is down.
+        self.assertFalse((self.tmp / "base" / "macos-26").exists())
+        self.assertEqual(list((self.tmp / "base").iterdir()), [])
+        self.dom.destroy.assert_called_once()
+        self.assertEqual(self.ctl[-1], "delete")
+        self.assertFalse(any((self.tmp / "cache").iterdir()))
+
+    def test_what_the_build_keeps(self):
+        with mock.patch("desk.macos._install"), \
+                mock.patch("desk.macos._finish", return_value={"macos": "26.7.3 25G342"}):
+            version = images.build(macos_image(self))
+        build = self.tmp / "base" / f"macos-26.{version}"
+        self.assertEqual((self.tmp / "base" / "macos-26").resolve(), build.resolve())
+        self.assertEqual({p.name for p in build.iterdir()}, {"disk.qcow2", "opencore.qcow2", "opencore-metal.qcow2",
+                                                             "VARS.qcow2", "domain.xml", "meta.json"})
+        self.assertEqual(((build / "opencore.qcow2").read_bytes(), (build / "opencore-metal.qcow2").read_bytes()),
+                         (b"svga", b"metal"))
         root = ET.fromstring((build / "domain.xml").read_text())
         self.assertEqual(args_of(root), ARGS)
-        self.assertEqual(root.findtext("os/nvram"), str(build / "VARS.qcow2"))
+        meta = __import__("json").loads((build / "meta.json").read_text())
+        self.assertEqual(meta["macos"], "26.7.3 25G342")
+        self.assertEqual(set(meta["minutes"]), {"recovery image and OpenCore (reims-ctl)", "install from Recovery"})
+        self.assertEqual(self.ctl, ["create", "command", "set", "--version", "delete"])
 
-    def test_an_image_that_names_no_vm_is_refused_before_anything_is_copied(self):
-        spec = macos_image(self)
-        with self.assertRaisesRegex(DeskError, r"reims_vm = .*docs/macos\.md"):
-            images.build(spec)
+    def test_no_reims_ctl_is_refused_before_anything_is_made(self):
+        with mock.patch("desk.macos.reims_ctl", side_effect=DeskError("no reims-ctl")), \
+                self.assertRaisesRegex(DeskError, "no reims-ctl"):
+            images.build(macos_image(self))
         self.assertFalse((self.tmp / "base").exists())
-
-    def test_a_vm_whose_command_is_not_logged_is_refused(self):
-        (self.vm / "logs" / "qemu.log").unlink()
-        with self.assertRaisesRegex(DeskError, "start the VM once with reims-ctl"):
-            images.build(replace(macos_image(self), reims_vm=str(self.vm)))
 
 
 class Commands(unittest.TestCase):
@@ -450,10 +682,39 @@ class Refused(unittest.TestCase):
 
 
 class Doctor(unittest.TestCase):
+    def setUp(self):
+        # No reims-ctl named or on PATH, unless a test says otherwise.
+        for patch in (mock.patch("desk.config.MACOS_CTL", None), mock.patch("desk.macos.shutil.which", return_value=None)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
     def check(self, fork: str | None, family: str = "fedora"):
         with mock.patch("desk.config.MACOS_QEMU", fork), mock.patch("desk.config.MACOS_SCREEN", "vmware-svga"), \
                 mock.patch("desk.macos._enforcing", return_value=False):
             return macos.check(family)
+
+    def test_reims_ctl_is_named_where_builds_need_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fork = Path(tmp) / "qemu"
+            fork.write_text("#!/bin/sh\necho 'QEMU emulator version 11.1.90'\n")
+            fork.chmod(0o755)
+            line, problems = self.check(str(fork))
+            self.assertIn("no reims-ctl, which building a macOS image needs (macos_ctl", line)
+            self.assertEqual(problems, [])
+            ctl = Path(tmp) / "reims-ctl"
+            with mock.patch("desk.config.MACOS_CTL", str(ctl)):
+                line, problems = self.check(str(fork))
+                self.assertEqual(len(problems), 1)
+                self.assertIn("macos_ctl is", problems[0])
+                ctl.write_text("#!/bin/sh\necho 'error while loading shared libraries' >&2\nexit 127\n")
+                ctl.chmod(0o755)
+                line, problems = self.check(str(fork))
+                self.assertEqual(len(problems), 1)
+                self.assertIn("does not start (error while loading shared libraries)", problems[0])
+                ctl.write_text("#!/bin/sh\necho 'reims-ctl 2026-12-06.52b2a7a (52b2a7af)'\n")
+                line, problems = self.check(str(fork))
+                self.assertIn(f"builds with {ctl} (reims-ctl 2026-12-06.52b2a7a (52b2a7af))", line)
+                self.assertEqual(problems, [])
 
     def test_no_fork_named_is_no_problem(self):
         line, problems = self.check(None)
@@ -591,6 +852,9 @@ class Up(unittest.TestCase):
         base = home / "base" / "macos-26"
         base.mkdir(parents=True)
         (base / "domain.xml").write_text("<domain/>")
+        for loader in ("opencore.qcow2", "opencore-metal.qcow2"):
+            (base / loader).write_bytes(b"")
+        self.base = base
         self.events, self.overlays = [], []
         conn = mock.Mock()
         conn.createXML.side_effect = lambda *a: self.events.append("domain started")
@@ -629,16 +893,31 @@ class Up(unittest.TestCase):
         self.assertEqual(self.events[:4], ["domain started", "ssh", "Dock and Finder", "desktop"])
         self.assertEqual(runs.load("m").graphics, "vmware-svga")
 
+    def test_metal_boots_the_opencore_image_with_the_kexts(self):
+        with mock.patch("desk.runs.macos.graphics", lambda: ("metal", "Vulkan has a GPU here: RTX")), \
+                mock.patch("sys.stdout"):
+            run = runs.up(self.spec, run_id="g")
+        self.assertEqual(self.overlays[1], ("opencore-metal.qcow2", "opencore.qcow2"))
+        self.assertEqual(self.prepared.call_args.kwargs["boot_disk"], run.dir / "opencore.qcow2")
+
+    def test_a_build_without_it_is_refused(self):
+        (self.base / "opencore-metal.qcow2").unlink()
+        with mock.patch("desk.runs.macos.graphics", lambda: ("metal", "Vulkan has a GPU here: RTX")), \
+                mock.patch("sys.stdout"), self.assertRaisesRegex(DeskError, r"no OpenCore image for metal "
+                                                                            r"\(opencore-metal\.qcow2\): desk image "
+                                                                            r"build --force macos-26"):
+            runs.up(self.spec, run_id="h")
+
 
 class Add(unittest.TestCase):
-    def test_adding_the_image_says_where_its_vm_is_named(self):
+    def test_adding_the_image_says_what_builds_it(self):
         self.addCleanup(lambda: (IMAGES / "macos-26.toml").unlink(missing_ok=True))
         with mock.patch("sys.stdout") as out:
             cli.cmd_image(SimpleNamespace(image_cmd="add", distro="macos-26", desktop=None, addon=None, memory=None,
                                           cpus=None, disk=None))
         said = "".join(c.args[0] for c in out.write.call_args_list)
-        self.assertIn(f"name the reims-ctl VM it is made from in {IMAGES / 'macos-26.toml'}", said)
-        self.assertIn("desk maintain --only macos-26", said)
+        self.assertIn("build and selftest it with: desk maintain --only macos-26", said)
+        self.assertIn("macos_ctl", said)
 
 
 class HostCannot(unittest.TestCase):
@@ -660,7 +939,7 @@ class HostCannot(unittest.TestCase):
 
     def test_a_copy_that_hangs_ends(self):
         with mock.patch("desk.macos.subprocess.run", side_effect=subprocess.TimeoutExpired("qemu-img", 1)), \
-                self.assertRaisesRegex(DeskError, "did not end within 3 h"):
+                self.assertRaisesRegex(DeskError, "did not end within 10 min"):
             macos._copy(Path("/vm/disk.qcow2"), Path("/base/disk.qcow2"))
 
 

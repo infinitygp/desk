@@ -1,0 +1,45 @@
+#!/bin/sh
+# desk's package, which startosinstall --installpackage installs once macOS is: as root, with the
+# package as $1 and the volume macOS went onto as $3. On macOS 26 that is "/", the installed system's
+# first boot, while the installer finishes. It marks Setup Assistant done and leaves firstboot.sh,
+# beside it, to a LaunchDaemon that runs it once (desk/macos.py).
+T="$3"
+[ "$T" = / ] && T=""
+# What is written to an installed system goes onto its Data volume.
+if [ -z "$T" ]; then
+    D=""
+elif [ -d "$T/System/Volumes/Data/private/var/db" ]; then
+    D="$T/System/Volumes/Data"
+elif [ -d "$T - Data/private/var/db" ]; then
+    D="$T - Data"
+else
+    D="$T"
+fi
+exec >>"$D/private/var/log/desk-firstboot.log" 2>&1
+echo "desk: postinstall onto [$T] (Data: [$D])"
+set -ex
+mkdir -p "$D/usr/local/libexec" "$D/Library/LaunchDaemons"
+cp "$(dirname "$0")/firstboot.sh" "$D/usr/local/libexec/desk-firstboot.sh"
+chown 0:0 "$D/usr/local/libexec/desk-firstboot.sh"
+chmod 755 "$D/usr/local/libexec/desk-firstboot.sh"
+# The installer's own directory of the package, which firstboot.sh waits to go.
+cat > "$D/Library/LaunchDaemons/desk.firstboot.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>desk.firstboot</string>
+    <key>ProgramArguments</key><array>
+        <string>/usr/local/libexec/desk-firstboot.sh</string><string>$(dirname "$1")</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+</dict>
+</plist>
+EOF
+chown 0:0 "$D/Library/LaunchDaemons/desk.firstboot.plist"
+chmod 644 "$D/Library/LaunchDaemons/desk.firstboot.plist"
+touch "$D/private/var/db/.AppleSetupDone"
+if [ -z "$T" ]; then
+    # Already in the installed system, which goes on to the login window without a restart.
+    launchctl bootstrap system /Library/LaunchDaemons/desk.firstboot.plist
+fi

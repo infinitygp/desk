@@ -59,11 +59,10 @@ def cmd_image(args) -> None:
         names = config.add_image(args.distro, args.desktop, args.addon or [], _image_settings(args))
         for n in names[:-1]:
             print(f"added {n}, whose install {names[-1]} runs on")
-        if load_image(names[-1]).installer == "reims-vm":
-            # macOS: its disks come from a VM the host installed, which the image's file names.
-            print(f"added {names[-1]}; name the reims-ctl VM it is made from in {config._image_file(names[-1])} "
-                  f"(reims_vm = \"/path/to/the/vm\", docs/macos.md), then build and selftest it with: desk maintain "
-                  f"--only {names[-1]}")
+        if load_image(names[-1]).family == "macos":
+            # No warm state; its build needs the host's reims-vgpu.
+            print(f"added {names[-1]}; build and selftest it with: desk maintain --only {names[-1]} (about an hour; "
+                  "it needs macos_qemu and macos_ctl, docs/macos.md)")
         else:
             print(f"added {names[-1]}; build, warm and selftest it with: desk maintain --only {names[-1]}")
         return

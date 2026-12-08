@@ -69,11 +69,11 @@ def _local() -> dict:
         return {}
     except (OSError, tomllib.TOMLDecodeError) as e:
         _refuse(str(e))
-    unknown = set(data) - {"home", "uri", "timezone", "layout", "macos_qemu", "macos_graphics"}
+    unknown = set(data) - {"home", "uri", "timezone", "layout", "macos_qemu", "macos_ctl", "macos_graphics"}
     if unknown or not all(isinstance(v, str) for v in data.values()):
         _refuse(f"it takes home = \"/path\", uri = \"qemu:///session\", timezone = \"Europe/Berlin\", "
-                f"layout = \"us\", macos_qemu = \"/path/to/qemu-system-x86_64\" and macos_graphics = \"vmware-svga\" "
-                f"(got {sorted(data)})")
+                f"layout = \"us\", macos_qemu = \"/path/to/qemu-system-x86_64\", macos_ctl = \"/path/to/reims-ctl\" "
+                f"and macos_graphics = \"vmware-svga\" (got {sorted(data)})")
     if "timezone" in data and not _zone(data["timezone"]):
         _refuse(f"timezone {data['timezone']!r} is no time zone this host knows (timedatectl list-timezones)")
     if data.get("layout", "us") not in LAYOUTS:
@@ -93,9 +93,11 @@ LOCAL = _local()
 HOME = Path(os.environ.get("DESK_HOME") or LOCAL.get("home")
             or Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "desk").expanduser()
 URI = os.environ.get("DESK_URI") or LOCAL.get("uri") or "qemu:///session"
-# The QEMU of reims-vgpu, which macOS guests run on (desk/macos.py), and their screen when the host
-# forces one; without it the host's GPU decides.
+# The QEMU of reims-vgpu, which macOS guests run on (desk/macos.py), the reims-ctl of the same build,
+# which a build of a macOS image uses, and their screen when the host forces one; without it the
+# host's GPU decides.
 MACOS_QEMU = os.environ.get("DESK_MACOS_QEMU") or LOCAL.get("macos_qemu")
+MACOS_CTL = os.environ.get("DESK_MACOS_CTL") or LOCAL.get("macos_ctl")
 MACOS_SCREEN = LOCAL.get("macos_graphics")
 
 
@@ -151,7 +153,8 @@ class ImageSpec:
     # NoCloud seed from `user_data`) sets the system up and powers off;
     # "disk": the prebuilt disk image at `disk_image_url` (OpenWrt), its last partition grown to
     # `disk_gb` and `disk_files` copied onto it; its first boot must power off by itself;
-    # "reims-vm": the disks of the reims-ctl VM at `reims_vm`, installed outside desk (macOS).
+    # "macos": Apple's recovery image, which reims-ctl fetches, installs macOS with desk's package
+    # (desk/macos.py), from `unattend_files`.
     installer: str = "kickstart"
     location: str | None = None
     kickstart: str | None = None
@@ -173,9 +176,6 @@ class ImageSpec:
     # Directory (relative to the image) whose tree is written onto the disk image's root file
     # system before its first boot; @SSH_PUBKEY@ and @PASSWORD@ in its files are filled in.
     disk_files: str | None = None
-    # The directory of a reims-ctl VM whose disks a "reims-vm" build copies (docs/macos.md); the host's,
-    # so its image file names it.
-    reims_vm: str | None = None
     # Off for systems whose boot loader is not signed for UEFI Secure Boot (Arch).
     secure_boot: bool = True
     # Scripts run as root over SSH on the installed system before it becomes the base image
@@ -202,7 +202,8 @@ class ImageSpec:
     # config.toml's or the host's unless the image's file sets them; provisioning applies them.
     layout: str = "us"
     timezone: str = "UTC"
-    # "windows": boot `iso` with an answer-file CD built from `unattend` and `unattend_files`.
+    # "windows": boot `iso` with an answer-file CD built from `unattend` and `unattend_files`; "macos":
+    # the scripts its install runs in Recovery and at the first boot, and the helper it builds.
     unattend: str | None = None
     unattend_files: list[str] | None = None
     image_index: int = 1
@@ -343,7 +344,7 @@ class ImageSpec:
 INSTALL_KEYS = ("installer", "location", "kickstart", "iso", "iso_url", "iso_sha256", "kernel", "initrd",
                 "extra_args", "user_data", "cloud_image_url", "secure_boot", "release", "unattend",
                 "unattend_files", "image_index", "virtio_win_iso", "openssh_msi", "os_variant",
-                "disk_gb", "disk_image_url", "disk_files", "install_marker", "install", "reims_vm")
+                "disk_gb", "disk_image_url", "disk_files", "install_marker", "install")
 # Settings that name files of their block.
 PATH_KEYS = ("kickstart", "user_data", "unattend", "disk_files", "prepare")
 # Lists of files that the blocks of an image add up to, in the order distro, desktop, addons.

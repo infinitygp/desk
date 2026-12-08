@@ -1,19 +1,22 @@
-# macOS 26 (x86-64) on the QEMU of reims-vgpu, made from the disks of a reims-ctl VM installed and
-# prepared outside desk, which the host's image file names (reims_vm); docs/macos.md says how. Runs
-# always boot cold, with VMware's SVGA as their screen, or Metal where the host's Vulkan has a GPU.
-installer = "reims-vm"
+# macOS 26 (x86-64) on the QEMU of reims-vgpu, installed by desk from Apple's recovery image, which the
+# host's reims-ctl fetches with the OpenCore images (docs/macos.md). Runs always boot cold, with
+# VMware's SVGA as their screen, or Metal where the host's Vulkan has a GPU.
+installer = "macos"
 family = "macos"
 desktop = "macos"
 # Not used: virt-install does not install it.
 os_variant = "macos"
 memory_mib = 8192
 vcpus = 4
-# The VM's disk, which desk copies as it is.
 disk_gb = 128
 user = "desk"
 root_user = "root"
 # desk types by US key codes, and the guest's keyboard is ABC, which is that layout.
 layout = "us"
+# Recovery's Terminal runs recovery.sh, which starts the install with desk's package: postinstall,
+# then firstboot.sh at the first boot. Then, over SSH: install.sh, which builds desk's helper.
+unattend_files = ["recovery.sh", "postinstall", "firstboot.sh", "axdump.swift"]
+install = ["install.sh"]
 # Dock and Finder; desk up then waits for the desktop on the screen, which comes seconds later.
 ready = "pgrep -x Dock >/dev/null && pgrep -x Finder >/dev/null"
 reboot = "shutdown -r now"
@@ -24,5 +27,6 @@ provision = "provision.sh"
 # over once the guest is calm, and desk selftest watches it for this long.
 calm_seconds = 120
 
-# The versions tried, each with what differs for it.
+# The versions tried, each with what differs for it; the release is what reims-ctl fetches.
 [versions.26]
+release = "26"

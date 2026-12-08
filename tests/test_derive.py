@@ -137,13 +137,21 @@ class Save(unittest.TestCase):
         # The run stays for the caller to take down once the image is whole.
         self.assertTrue(self.run.dir.exists())
 
-    def test_the_opencore_disk_of_a_macos_run_goes_along(self):
+    def test_the_opencore_disks_of_a_macos_run_go_along(self):
+        # The run's own for its screen, the build's for the other one.
         (self.run.dir / "opencore.qcow2").write_text("the run's OpenCore")
-        build, _ = self.save()
-        self.assertEqual([e[1][-2:] for e in self.events if e[0] == "convert"],
-                         [[str(self.run.dir / "disk.qcow2"), str(build / "disk.qcow2")],
-                          [str(self.run.dir / "opencore.qcow2"), str(build / "opencore.qcow2")]])
-        self.assertEqual((build / "opencore.qcow2").read_text(), "flat")
+        (self.base / "opencore-metal.qcow2").write_text("the build's OpenCore for Metal")
+        (self.base / "opencore.qcow2").write_text("the build's OpenCore for SVGA")
+        for screen, own in (("vmware-svga", "opencore.qcow2"), ("metal", "opencore-metal.qcow2")):
+            with self.subTest(screen=screen):
+                self.events.clear()
+                with self.run.edit() as r:
+                    r.graphics = screen
+                build, _ = self.save(f"xlu{len(screen)}")
+                self.assertEqual([e[1][-2:] for e in self.events if e[0] == "convert"],
+                                 [[str(self.run.dir / "disk.qcow2"), str(build / "disk.qcow2")],
+                                  *[[str(self.run.dir / "opencore.qcow2") if name == own else str(self.base / name),
+                                     str(build / name)] for name in ("opencore.qcow2", "opencore-metal.qcow2")]])
 
     def test_the_locks(self):
         self.save()

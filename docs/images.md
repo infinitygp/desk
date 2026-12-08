@@ -106,7 +106,7 @@ so the files hosts have stay as they are.
 
 | Setting | What it sets |
 |---|---|
-| `installer` | how the image is installed: `kickstart`, `cloudimg`, `disk`, `windows`, or `reims-vm`, the disks of a VM installed outside desk ([macos.md](macos.md#images)) |
+| `installer` | how the image is installed: `kickstart`, `cloudimg`, `disk`, `windows`, or `macos`, from Apple's recovery image with the files `unattend_files` names ([macos.md](macos.md#images)) |
 | `family` | how desk talks to the guest: `linux`, `windows`, `openwrt` or `macos` |
 | `desktop` | the session desk drives: the desktop block's name (`windows` on Windows). Without one the screen is a text console, and commands that need a session refuse |
 | `layout` | the guest's keyboard layout, which `desk type` types through: `us` or `pl` |

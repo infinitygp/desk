@@ -206,7 +206,7 @@ distros come with Xfce and Cinnamon too, on X11 (`fedora-44-xfce`, `ubuntu-26.04
 editor (no Fedora: it has no Hyprland); `windows-11` is
 Windows 11 Enterprise (evaluation) for Windows builds and installers; `openwrt-25.12` is OpenWrt
 25.12 without a desktop, for OpenWrt packages and LuCI apps; `macos-26` is macOS 26 for Intel
-Macs, on hosts whose user installed it (macos.md). Images are as old as their last build
+Macs, on hosts that have reims-vgpu (macos.md). Images are as old as their last build
 (`desk image list` shows the date) unless the host renews them with `desk maintain`, by hand or
 from its weekly timer; if `desk up` prints a warning about a failed maintenance or a licence
 running out, pass it on to the user.

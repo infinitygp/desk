@@ -799,9 +799,14 @@ def _up(spec: ImageSpec, run_id: str | None, cold: bool, displays: int = 1,
             reflink_copy((base_dir if from_base else warm_dir) / "VARS.qcow2", nvram)
             template = (base_dir / "domain.xml").read_text()
             if screen:
-                # OpenCore's disk as well: QEMU opens it for writing, so a run of its own each.
+                # OpenCore's disk for the run's screen as well: QEMU opens it for writing, so a run of its
+                # own each.
+                loader = base_dir / macos.loader(screen)
+                if not loader.is_file():
+                    raise DeskError(f"the build {base_dir} has no OpenCore image for {screen} ({loader.name}): "
+                                    f"desk image build --force {spec.name} makes one that has")
                 boot_disk = rd / macos.LOADER
-                qemu_img_overlay(base_dir / macos.LOADER, boot_disk)
+                qemu_img_overlay(loader, boot_disk)
         else:
             qemu_img_overlay(warm_dir / "disk.qcow2", disk)
             reflink_copy(warm_dir / "VARS.qcow2", nvram)

@@ -114,9 +114,14 @@ def save(name: str, run: runs.Run) -> Path:
             shutil.copyfile(source / "domain.xml", derived.base_xml)
             reflink_copy(nvram, derived.base_nvram)
             if (run.dir / macos.LOADER).is_file():
-                # A macOS run's boot loader, the run's own copy of OpenCore's disk.
-                subprocess.run(["qemu-img", "convert", "-O", "qcow2", str(run.dir / macos.LOADER),
-                                str(build / macos.LOADER)], capture_output=True, check=True, timeout=CONVERT_TIMEOUT)
+                # A macOS run's boot loaders: the run's own copy of OpenCore's disk for its screen, the
+                # build's for the other one.
+                own = macos.loader(run.graphics)
+                for loader in (macos.LOADER, macos.METAL_LOADER):
+                    src = run.dir / macos.LOADER if loader == own else source / loader
+                    if src.is_file():
+                        subprocess.run(["qemu-img", "convert", "-O", "qcow2", str(src), str(build / loader)],
+                                       capture_output=True, check=True, timeout=CONVERT_TIMEOUT)
             extra = {"derived_from": run.image, "source_run": run.id, "source_base": str(source),
                      "timezone": spec.timezone, "layout": spec.layout}
             # The licence clock of the image it came from goes on running in the copy.

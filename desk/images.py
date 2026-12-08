@@ -128,7 +128,7 @@ def build(spec: ImageSpec, force: bool = False, promote_it: bool = True) -> str:
     if spec.base:
         raise DeskError(f"{spec.name} is a variant of {spec.base}: "
                         f"build {spec.base}, then `desk image warm {spec.name}`")
-    if spec.installer == "reims-vm":
+    if spec.installer == "macos":
         from . import macos
 
         return macos.build(spec, force=force, promote_it=promote_it)
