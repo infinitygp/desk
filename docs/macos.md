@@ -77,14 +77,17 @@ minutes each took:
    restart, so `postinstall` starts the LaunchDaemon at once, and `firstboot.sh` waits for the
    installer to be done and the login window to be up. It makes the system desk's guest:
    - the account `desk`, an administrator whose password is `desk`, with the per-account screens
-     of Setup Assistant marked seen;
+     of Setup Assistant marked seen. Made this early, the account is in the admin group's records
+     but not in macOS's membership cache, which SSH's access check (`pam_sacl` for
+     `com.apple.access_ssh`) and the password dialogs ask: `dsmemberutil flushcache`;
    - desk's key (`<home>/keys/id_ed25519.pub`) for it and for root (`/var/root/.ssh`: root logs in
      with a key, as `PermitRootLogin prohibit-password` allows), sudo without a password, SSH on;
    - logged in at every boot (`/etc/kcpassword` and `autoLoginUser`: `sysadminctl -autologin` fails
      over SSH with error 22), no windows reopened at login;
    - QEMU's USB keyboard declared as ANSI (no Keyboard Setup Assistant), no sleep, the host name
      `desk-macos`, no widgets on the desktop (the weather and the calendar would change every
-     screenshot);
+     screenshot), no screen saver (after 20 idle minutes it plays an aerial video, which without a
+     GPU is decoded on the CPU, keeps two vCPUs busy and hides the desktop from screenshots);
    - no updates downloaded or installed by themselves (`AutomaticDownload`,
      `AutomaticallyInstallMacOSUpdates`, `ConfigDataInstall`, `CriticalUpdateInstall`, the App
      Store's `AutoUpdate`). macOS 26 still looks for updates and shows a badge: it drops

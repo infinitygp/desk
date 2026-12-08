@@ -35,6 +35,12 @@ if ! dscl . -read /Users/desk >/dev/null 2>&1; then
     sysadminctl -addUser desk -fullName desk -password '@PASSWORD@' -admin -shell /bin/zsh || true
 fi
 dscl . -read /Users/desk UniqueID >/dev/null
+# An administrator, as macOS's membership cache has it too: made this early, the account is in the
+# admin group's records and not in the cache, which SSH's access check (pam_sacl) and the password
+# dialogs ask.
+dseditgroup -o edit -a desk -t user admin
+dsmemberutil flushcache
+dsmemberutil checkmembership -U desk -G admin | grep -q "is a member"
 createhomedir -c -u desk
 for dir in /Users/desk/.ssh /var/root/.ssh; do
     mkdir -p "$dir"
@@ -69,6 +75,13 @@ defaults write "$prefs/com.apple.loginwindow" TALLogoutSavesState -bool false
 defaults write "$prefs/.GlobalPreferences" NSQuitAlwaysKeepsWindows -bool false
 # No widgets on the desktop: the weather and the calendar would change every screenshot.
 defaults write "$prefs/com.apple.WindowManager" StandardHideWidgets -int 1
+# No screen saver: after 20 idle minutes it plays an aerial video, decoded on the CPU without a GPU,
+# which keeps two vCPUs busy and hides the desktop from screenshots. The account's setting is its
+# Mac's (ByHost), the one OpenCore presents in every run.
+uuid=$(ioreg -rd1 -c IOPlatformExpertDevice | awk -F'"' '/IOPlatformUUID/ {print $4}')
+mkdir -p "$prefs/ByHost"
+defaults write "$prefs/ByHost/com.apple.screensaver.$uuid" idleTime -int 0
+defaults write /Library/Preferences/com.apple.screensaver idleTime -int 0
 chown -R desk:staff "$prefs"
 defaults write /Library/Preferences/com.apple.keyboardtype keyboardtype -dict-add 1-1575-0 -int 40
 
