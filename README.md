@@ -135,7 +135,8 @@ the scenario format, the pitfalls. The files in `docs/` say how desk is built an
 - [docs/usb.md](docs/usb.md): host USB devices in a run, and the usbvfiod controller with hubs
   and devices at port paths (`desk up --usbvfiod`, `desk usb add --at`).
 - [docs/macos.md](docs/macos.md): macOS guests on the QEMU of reims-vgpu: what the host provides,
-  how desk installs the image, the screen a run gets, and what desk refuses there.
+  how desk installs the image, the screen a run gets, how it reads the accessibility tree (AX),
+  and what desk refuses there.
 - [docs/scenarios.md](docs/scenarios.md): how scenario steps behave and why, and the evidence a
   run leaves: its report, the clean-up of idle runs and screen recordings.
 - [docs/observation.md](docs/observation.md): how `desk observe` records inside a Windows guest
