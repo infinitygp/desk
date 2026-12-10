@@ -84,7 +84,8 @@ minutes each took:
    - desk's key (`<home>/keys/id_ed25519.pub`) for it and for root (`/var/root/.ssh`: root logs in
      with a key, as `PermitRootLogin prohibit-password` allows), sudo without a password, SSH on;
    - logged in at every boot (`/etc/kcpassword` and `autoLoginUser`: `sysadminctl -autologin` fails
-     over SSH with error 22), no windows reopened at login;
+     over SSH with error 22), no windows reopened at login, the wheel scrolling as in other guests
+     (no "natural" scrolling, which turns `desk scroll` around);
    - QEMU's USB keyboard declared as ANSI (no Keyboard Setup Assistant), no sleep, the host name
      `desk-macos`, no widgets on the desktop (the weather and the calendar would change every
      screenshot), no screen saver (after 20 idle minutes it plays an aerial video, which without a

@@ -73,6 +73,8 @@ defaults write "$prefs/com.apple.SetupAssistant" LastSeenCloudProductVersion -st
 defaults write "$prefs/com.apple.SetupAssistant" LastSeenBuddyBuildVersion -string "$(sw_vers -buildVersion)"
 defaults write "$prefs/com.apple.loginwindow" TALLogoutSavesState -bool false
 defaults write "$prefs/.GlobalPreferences" NSQuitAlwaysKeepsWindows -bool false
+# The wheel scrolls as in other guests (desk scroll: positive is down), not the "natural" way.
+defaults write "$prefs/.GlobalPreferences" com.apple.swipescrolldirection -bool false
 # No widgets on the desktop: the weather and the calendar would change every screenshot.
 defaults write "$prefs/com.apple.WindowManager" StandardHideWidgets -int 1
 # No screen saver: after 20 idle minutes it plays an aerial video, decoded on the CPU without a GPU,
