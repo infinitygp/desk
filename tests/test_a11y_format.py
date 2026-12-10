@@ -114,6 +114,30 @@ class VisiblePoint(unittest.TestCase):
         self.assertEqual(self.point({"bbox": [300, 490, 40, 20], "showing": True}), ((320, 500), ["resolve"]))
 
 
+class ReplaceText(unittest.TestCase):
+    """Linux: the field takes the focus through AT-SPI, then Control-A and real keys, or a paste of what
+    the keyboard cannot type; the field is read back."""
+
+    def test_typed_or_pasted_with_control_keys(self):
+        run = SimpleNamespace(agent_port=0, image=None, dom=lambda: None)
+        spec = {"pid": 1, "path": [0], "role": "entry", "name": "Name"}
+        for text, keys, ops in (("hello", ["ctrl+a"], ["edit", "read"]),
+                                ("zażółć", ["ctrl+a", "ctrl+v"], ["edit", "clipboard", "read"])):
+            called = []
+
+            def helper(run, op, *args, shown=text, called=called):
+                called.append(op)
+                return {"focused": True, "text": shown}
+
+            with self.subTest(text=text), mock.patch("desk.a11y._helper", side_effect=helper), \
+                    mock.patch("desk.a11y.display") as display:
+                display.key_plan.side_effect = None if text == "hello" else a11y.DeskError("no key for ż")
+                display.key_plan.return_value = [[35]] * len(text)
+                self.assertEqual(a11y.replace_text(run, spec, text), "")
+            self.assertEqual([c.args[1] for c in display.key.call_args_list], keys)
+            self.assertEqual(called, ops)
+
+
 class RemoteCommand(unittest.TestCase):
     def test_snippet_is_passed_whole(self):
         self.assertEqual(remote_command(["a && b"]), "a && b")
