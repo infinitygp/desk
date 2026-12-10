@@ -703,8 +703,10 @@ class AccessibilityTree(unittest.TestCase):
 
     def setUp(self):
         self.spec = macos_image(self)
-        self.run = SimpleNamespace(id="m1", image="macos-26", ssh_port=1, user="desk", agent_port=0,
-                                   dir=Path(tempfile.mkdtemp()), dom=lambda: None)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.run = SimpleNamespace(id="m1", image="macos-26", ssh_port=1, user="desk", agent_port=0, dir=Path(tmp.name),
+                                   dom=lambda: None)
         self.sent: list[str] = []
         for target, value in (("desk.cli.runs.resolve", lambda *a, **k: self.run),
                               ("desk.a11y.display.screenshot", lambda dom: b"png"),
