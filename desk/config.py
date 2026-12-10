@@ -315,9 +315,8 @@ class ImageSpec:
 
     def need_desktop(self, what: str) -> None:
         if self.family == "macos":
-            raise DeskError(f"{what} does not work on macOS guests yet: desk reads no accessibility tree there and "
-                            "starts no programs in the session itself; use desk shot, click X Y, type, key, and "
-                            "desk exec -- open -a APP for a program")
+            raise DeskError(f"{what} does not work on macOS guests yet: desk starts no programs in the session "
+                            "itself; start one with desk exec -- open -a APP, then use desk a11y, click, type, key")
         if not self.desktop:
             raise DeskError(f"{what} needs a desktop session, and {self.name} has none (its screen is a text "
                             "console); use desk exec, desk forward PORT for a web interface, desk shot, key, type")

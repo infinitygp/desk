@@ -1,15 +1,16 @@
 # macOS guests
 
 How desk runs x86-64 macOS 26 on the QEMU of reims-vgpu: what the host provides, how desk installs
-an image, what a run's domain gets, how a run starts and how commands reach the guest, and what desk
-refuses on macOS and why. What an agent needs to know to test on
-macOS is in [skill/macos.md](../skill/macos.md); this file holds the choices behind it.
+an image, what a run's domain gets, how a run starts, how commands reach the guest, how desk reads
+the accessibility tree there, and what desk refuses on macOS and why. What an agent needs to know
+to test on macOS is in [skill/macos.md](../skill/macos.md); this file holds the choices behind it.
 
 - [The host](#the-host)
 - [Images](#images)
 - [A run's domain](#a-runs-domain)
 - [Starting](#starting)
 - [Commands](#commands)
+- [The accessibility tree](#the-accessibility-tree)
 - [What macOS guests do not have](#what-macos-guests-do-not-have)
 
 ## The host
@@ -200,13 +201,83 @@ whole group is gone, at once when all of it ends at the TERM. The shell's own jo
 stderr that is dropped, the command's to the session's. `desk selftest` tries it in the guest
 every time.
 
+## The accessibility tree
+
+`desk a11y`, `find`, clicks by name or `@ref`, `focus`, `action`, `set-text` and the scenario steps
+built on them read macOS's accessibility API (AX). desk's helper `axdump`, which the image's build
+compiles in the guest ([Images](#images)), answers over SSH, as the account, the questions
+`desk/guest_a11y.py` answers on Linux and `uia.ps1` on Windows, in the same JSON (`axdump
+snapshot|resolve|scroll|action|focus|select|read|set-text|clipboard JSON`), each within 50 s in the
+guest. What runs over SSH may use AX because of the image's consent for `sshd-keygen-wrapper`. A
+change to `axdump.swift` changes the image's definition: `desk maintain` builds the image again.
+
+What a listing holds:
+
+- by default the focused window of the frontmost application, its menu bar and what else that
+  application shows (an open menu, the desktop's icons): on a fresh run, where Finder has no
+  window, Finder's menu bar and the desktop. The frontmost application is the one NSWorkspace names:
+  AX's own answer (`AXFocusedApplication` of the system-wide element) does not reach a process of
+  an SSH session (AXError -25204). A sheet (the Save panel) is the focused window, inside the
+  window it belongs to, which is listed with it. `--app` lists the windows of the applications
+  whose name holds the text, `--all` those of every application with a window on the screen (the
+  Dock's list too);
+- not walked: minimised windows, a tooltip that is not shown, the items of a closed menu of the menu
+  bar (AX keeps them while it is closed, off the screen), the parts of scroll bars; an outline's
+  rows only through their cells, which have the names;
+- roles in the words desk uses on every guest (AT-SPI's): AXButton `button`, AXCheckBox `check box`
+  (`switch`, `toggle button` by its subrole), AXRadioButton `radio button` (`page tab` for a tab),
+  AXTextField `entry` (`password text` for a secure one), AXTextArea `text`, AXStaticText `label`,
+  AXPopUpButton and AXComboBox `combo box`, AXMenuBarItem and AXMenu `menu`, AXMenuItem `menu item`,
+  AXRow `table row` (`tree item` in an outline), AXCell `table cell`, AXWindow `window`, AXSheet and
+  dialogs `dialog`; any other AX role in words (AXSplitGroup `split pane`, AXLevelIndicator `level
+  bar`);
+- names: AXTitle, else AXDescription, else a label's text, else the text of the element AX names as
+  its title (a field's label: `entry "Save As:"`), else the placeholder of an empty field; a window's
+  title bar buttons are `close`, `minimize`, `zoom` and `full screen`. Marks of the direction of text
+  are left out (Calculator puts one before every character it shows). Values: a field's text, a
+  pop-up button's choice, a slider's number;
+- states: `focused` (the application's `AXFocusedUIElement`: AX says `AXFocused` of every cell of a
+  list that has the focus), `checked` (AXValue 1 of a check box, radio button or switch, a menu
+  item's mark), `selected`, `expanded`, `editable` (a field whose value AX may set), `active` (the
+  main window), `disabled`;
+- places in the screenshot's pixels: AX gives points from the top left of the screen, and desk
+  multiplies them by the screenshot's width over the screen's in points, which the helper reports
+  (2 in a Retina-like mode; VMware's SVGA has 1). What a scroll area cuts off is outside the visible
+  area (`--offscreen`), also where its box lies over another part of the window.
+
+Before a click by name or `@ref`, the helper asks AX what is at the points of the element's box that
+its scroll areas show (`AXUIElementCopyElementAtPosition`), the middle first, and the click goes to
+the first where the element itself, something inside it or its label is: Calculator's last row,
+which the Dock covers at 1280x800 but for its top, is clicked there. Where something else is at
+every point, the click is refused and names it; listings mark what is covered that way too, within
+3 s of hit tests. An element scrolled away is brought into view with `AXScrollToVisible`, or else
+by each scroll area around it (`AXMakeScreenRectVisible`, all Finder's sidebar has), then clicked.
+
+`desk set-text` clicks into the field, selects its text through AX (`AXSelectedTextRange`; the
+remote fields of a sheet, the Save panel's, take no Command keys) and types it with real keys. Text
+the keyboard cannot type is pasted (Command-V) through the pasteboard; where that does not reach the
+field, it is set through AX, and desk says so (a scenario's `set_text` ends with exit 2). The field
+is read back afterwards. `desk focus` makes the application frontmost (`AXFrontmost`), raises the
+window and says when macOS kept it behind.
+
+A listing ends after 20 s and says it was cut short; each AX request may take 2 s. Without the
+consent, with an image built before its helper answered desk, or with a focused application that
+does not answer (Finder for a moment after a login), desk did not look: exit 2 with what to do,
+never an empty tree. `desk selftest` clicks 7 x 6 = in Calculator by name and reads 42 back.
+
+Not read: the web content of Chromium and Electron applications, which they build only for a screen
+reader (AXEnhancedUserInterface, AXManualAccessibility; not tried), the status items at the right
+of the menu bar, and the text of containers (`text` in listings). An element that a sticky bar
+covers is not moved to the top or bottom edge of its view, as on Linux: AX has no action for it.
+`desk action` names AX's actions as they are (`AXPress`, `AXShowMenu`).
+
 ## What macOS guests do not have
 
 Each of these ends with exit 2 and what to do instead:
 
 | | Why |
 |---|---|
-| the accessibility tree (`desk a11y`, `find`, clicks by name, `focus`, `action`, `set-text`), `desk exec --gui`, `desk browser` | not read on macOS yet, though the image has the consent it needs ([Images](#images)). A program started by `desk exec -- open -a APP` opens in the logged-in session |
+| `desk exec --gui`, a scenario's `gui` step, `desk browser` | desk starts no programs in the session itself; one started by `desk exec -- open -a APP` opens in the logged-in session |
 | `desk clock`, `desk exec --agent` | no qemu-guest-agent for macOS |
 | a warm state, `desk snapshot` | every run boots cold; `desk image save` keeps a prepared disk instead |
 | `desk up --displays/--resolution/--scale`, `desk display --resolution/--scale` | one monitor, at the size macOS sets |

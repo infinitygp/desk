@@ -1,3 +1,4 @@
+import io
 import os
 import subprocess
 import tempfile
@@ -9,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from desk import calm, cli, config, disks, doctor, evidence, guest, images, macos, maintain, runs, snapshot, usb
+from desk import a11y, calm, cli, config, disks, doctor, evidence, guest, images, macos, maintain, runs, snapshot, usb
 from desk.config import DeskError, load_image
 from desk.virt import QEMU_NS, prepare_domain_xml
 
@@ -678,8 +679,8 @@ class Refused(unittest.TestCase):
         with self.assertRaisesRegex(DeskError, "desk offline does not work on macOS"):
             cli.cmd_offline(SimpleNamespace(run=None, state="on", ports=None))
 
-    def test_what_needs_the_accessibility_tree_or_a_program_started_in_the_session(self):
-        for what in ("desk exec --gui", "the accessibility tree (a11y, find, clicks by name, focus)", "desk browser"):
+    def test_what_needs_a_program_started_in_the_session(self):
+        for what in ("desk exec --gui", "desk browser"):
             with self.subTest(what=what), self.assertRaisesRegex(DeskError, "does not work on macOS guests yet.*open -a"):
                 self.spec.need_desktop(what)
 
@@ -694,6 +695,120 @@ class Refused(unittest.TestCase):
         with mock.patch("desk.evidence.load_image", return_value=self.spec), \
                 self.assertRaisesRegex(DeskError, "does not read the logs of macOS guests"):
             evidence.guest_problems(self.run)
+
+
+class AccessibilityTree(unittest.TestCase):
+    """desk a11y and what is built on it read macOS's tree through axdump in the guest; where they cannot,
+    they exit 2 and say what to do, never with an empty tree."""
+
+    def setUp(self):
+        self.spec = macos_image(self)
+        self.run = SimpleNamespace(id="m1", image="macos-26", ssh_port=1, user="desk", agent_port=0,
+                                   dir=Path(tempfile.mkdtemp()), dom=lambda: None)
+        self.sent: list[str] = []
+        for target, value in (("desk.cli.runs.resolve", lambda *a, **k: self.run),
+                              ("desk.a11y.display.screenshot", lambda dom: b"png"),
+                              ("desk.a11y.display.png_size", lambda png: (1280, 800))):
+            patch = mock.patch(target, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def answer(self, stdout: bytes, rc: int = 0, stderr: bytes = b""):
+        def ssh_run(port, user, command, **kw):
+            self.sent.append(command)
+            return subprocess.CompletedProcess([], rc, stdout, stderr)
+        return mock.patch("desk.a11y.guest.ssh_run", side_effect=ssh_run)
+
+    def exit_code(self, *argv: str) -> tuple[int, str]:
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err, mock.patch("sys.stdout", new_callable=io.StringIO), \
+                self.assertRaises(SystemExit) as e:
+            cli.main(list(argv))
+        return e.exception.code, err.getvalue()
+
+    def test_a_listing_comes_from_axdump_in_the_guest(self):
+        listing = (b'{"tops": [{"app": "Finder", "pid": 501, "title": "menu bar", "focus": false, "start": 0}], '
+                   b'"nodes": [{"pid": 501, "path": [0, 1], "role": "menu", "name": "File", "depth": 0, '
+                   b'"bbox": [40, 0, 40, 24], "states": []}], "truncated": false, "screen": [1280, 800]}')
+        with self.answer(listing), mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            cli.main(["find", "File", "--role", "menu"])
+        self.assertEqual(out.getvalue(), '@e1 menu "File" (60,12)\n')
+        self.assertIn("/usr/local/bin/axdump snapshot", self.sent[0])
+        self.assertIn("bash -c", self.sent[0])  # guest.macos_command: the time limit is the guest's
+
+    def test_without_the_consent_a11y_and_find_exit_2_with_what_to_do(self):
+        refused = b'{"error": "not trusted", "consent": false, "screen": [1280, 800]}'
+        for argv in (["a11y"], ["find", "Finder"], ["click", "--name", "Finder"]):
+            with self.subTest(argv=argv), self.answer(refused):
+                code, said = self.exit_code(*argv)
+                self.assertEqual(code, 2)
+                self.assertIn("Privacy & Security > Accessibility", said)
+                self.assertIn("desk maintain --only macos-26", said)
+
+    def test_an_image_built_before_its_helper_answered_desk_says_to_build_it_again(self):
+        # What the axdump of earlier builds prints for an argument it takes for a bundle identifier.
+        with self.answer(b"AXIsProcessTrusted: true\nsnapshot is not running\n", rc=1):
+            code, said = self.exit_code("a11y")
+        self.assertEqual(code, 2)
+        self.assertIn("built before desk read the accessibility tree of macOS", said)
+        self.assertIn("desk maintain --only macos-26", said)
+        with self.answer(b"", rc=127, stderr=b"bash: /usr/local/bin/axdump: No such file or directory\n"):
+            code, said = self.exit_code("find", "Finder")
+        self.assertEqual(code, 2)
+        self.assertIn("No such file or directory", said)
+
+    def test_a_helper_ended_by_its_time_limit_or_an_application_that_does_not_answer(self):
+        with self.answer(b"", rc=143), self.assertRaisesRegex(a11y.Unread, "not read within 50 s"):
+            a11y.snapshot(self.run)
+        busy = b'{"error": "Finder does not answer accessibility requests (AXError -25204)", "unread": true}'
+        with self.answer(busy), self.assertRaisesRegex(a11y.Unread, "Finder does not answer"):
+            a11y.snapshot(self.run)
+        with self.answer(b'{"error": "button \'OK\' no longer exists"}'), self.assertRaises(DeskError) as e:
+            a11y._helper(self.run, "resolve", "{}")
+        self.assertNotIsInstance(e.exception, a11y.Unread)
+
+    def test_points_are_turned_into_the_screenshots_pixels(self):
+        reply = (b'{"bbox": [10, 20, 30, 40], "point": [25, 40], "showing": true, "covered": null, "clipped": false, '
+                 b'"screen": [640, 400]}')
+        with self.answer(reply):
+            out = a11y._helper(self.run, "resolve", "{}")
+        self.assertEqual((out["bbox"], out["point"]), ([20, 40, 60, 80], [50, 80]))
+        self.assertNotIn("screen", out)
+        with self.answer(reply.replace(b"[640, 400]", b"[1280, 800]")):
+            self.assertEqual(a11y._helper(self.run, "resolve", "{}")["bbox"], [10, 20, 30, 40])
+
+    def test_text_is_replaced_with_a_click_into_the_field_and_real_keys(self):
+        spec = {"pid": 1, "path": [0], "role": "entry", "name": "To"}
+        for selected, keys in ((b"true", []), (b"false", ["cmd+a"])):
+            with self.subTest(selected=selected), mock.patch("desk.a11y._visible_point", return_value=(100, 50)), \
+                    mock.patch("desk.a11y.display.click") as click, mock.patch("desk.a11y.display.key") as key, \
+                    mock.patch("desk.a11y.display.chord") as typed, \
+                    self.answer(b'{"done": ' + selected + b', "text": "hello", "screen": [1280, 800]}'):
+                note = a11y.replace_text(self.run, spec, "hello")
+            self.assertEqual(note, "")
+            click.assert_called_once()
+            # The text selected through AX (a Save panel's field takes no Command-A), else with Command-A.
+            self.assertEqual([c.args[1] for c in key.call_args_list], keys)
+            self.assertEqual(typed.call_count, 5)
+            self.assertIn("axdump select", self.sent[-2])
+            self.assertIn("axdump read", self.sent[-1])
+
+    def test_text_the_keyboard_cannot_type_is_pasted_or_else_set_through_ax_with_a_note(self):
+        spec = {"pid": 1, "path": [0], "role": "entry", "name": "Save As:"}
+        for shown, note in ((b"za\\u017c\\u00f3\\u0142\\u0107", ""), (b"Untitled", "set through AX only")):
+            with self.subTest(shown=shown), mock.patch("desk.a11y._visible_point", return_value=(100, 50)), \
+                    mock.patch("desk.a11y.display.click"), mock.patch("desk.a11y.display.key") as key, \
+                    mock.patch("desk.a11y.display.wait_stable"), \
+                    self.answer(b'{"done": true, "text": "' + shown + b'", "screen": [1280, 800]}'):
+                self.assertIn(note, a11y.replace_text(self.run, spec, "zażółć"))
+            self.assertEqual([c.args[1] for c in key.call_args_list], ["cmd+v"])
+            self.assertIn("axdump clipboard", self.sent[-4 if note else -3])
+            self.assertIn("axdump read", self.sent[-2 if note else -1])
+            self.assertEqual("axdump set-text" in self.sent[-1], bool(note))
+
+    def test_a_window_macos_keeps_behind_is_not_said_to_have_the_focus(self):
+        with self.answer(b'{"title": "Untitled", "focused": false, "screen": [1280, 800]}'), \
+                self.assertRaisesRegex(DeskError, "macOS kept 'Untitled' behind"):
+            a11y.focus(self.run, "TextEdit")
 
 
 class Doctor(unittest.TestCase):

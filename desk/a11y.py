@@ -6,13 +6,23 @@ import os
 import shlex
 import subprocess
 import sys
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from . import display, guest, winagent
-from .config import DeskError, NotDone, load_image
+from .config import DeskError, NotDone, derived_from, load_image
 
 HELPER = Path(__file__).with_name("guest_a11y.py")
 SESSION_ENV = "env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus"
+# macOS: desk's helper, which the image's build compiles in the guest (images/distros/macos/axdump.swift).
+AXDUMP = "/usr/local/bin/axdump"
+# What it may take in the guest: its walk ends after 20 s, a search for a node after 10.
+AX_SECONDS = 50
+
+
+def _macos(run) -> bool:
+    return bool(getattr(run, "image", None)) and load_image(run.image).family == "macos"
 
 
 def _helper(run, *args: str) -> dict:
@@ -21,29 +31,75 @@ def _helper(run, *args: str) -> dict:
         op, arg, *rest = args
         return winagent.request(run, cmd="uia", op=op, arg=json.loads(arg), text=rest[0] if rest else None)
     desktop = "gnome"
-    if getattr(run, "image", None):
-        spec = load_image(run.image)
-        spec.need_desktop("the accessibility tree (a11y, find, clicks by name, focus)")
-        desktop = spec.desktop
-    cmd = f"{SESSION_ENV} DESK_DESKTOP={shlex.quote(desktop)} python3 - " + " ".join(shlex.quote(a) for a in args)
-    try:
-        r = guest.ssh_run(run.ssh_port, run.user, cmd, input=HELPER.read_bytes(), capture=True, timeout=60)
-    except subprocess.TimeoutExpired as e:
-        raise DeskError("a11y helper timed out (an application may not be answering on the a11y bus)") from e
-    guest.lost(r, run.ssh_port, run.user, "reading the accessibility tree")
-    if r.returncode != 0:
-        raise DeskError(f"a11y helper failed: {r.stderr.decode(errors='replace').strip()[-500:]}")
-    out = json.loads(r.stdout)
+    spec = load_image(run.image) if getattr(run, "image", None) else None
+    if spec and spec.family == "macos":
+        out = _ax(run, spec, *args)
+        factor = _pixels(run, out.pop("screen", None))
+    else:
+        if spec:
+            spec.need_desktop("the accessibility tree (a11y, find, clicks by name, focus)")
+            desktop = spec.desktop
+        cmd = f"{SESSION_ENV} DESK_DESKTOP={shlex.quote(desktop)} python3 - " + " ".join(shlex.quote(a) for a in args)
+        try:
+            r = guest.ssh_run(run.ssh_port, run.user, cmd, input=HELPER.read_bytes(), capture=True, timeout=60)
+        except subprocess.TimeoutExpired as e:
+            raise DeskError("a11y helper timed out (an application may not be answering on the a11y bus)") from e
+        guest.lost(r, run.ssh_port, run.user, "reading the accessibility tree")
+        if r.returncode != 0:
+            raise DeskError(f"a11y helper failed: {r.stderr.decode(errors='replace').strip()[-500:]}")
+        out = json.loads(r.stdout)
+        # GNOME's logical layout: toolkits and the shell speak logical pixels; the screen has more.
+        factor = run.scale / 100 if getattr(run, "scale", None) and run.scale != 100 else None
     if "error" in out:
         raise DeskError(out["error"])
-    if getattr(run, "scale", None) and run.scale != 100:
-        # GNOME's logical layout: toolkits and the shell speak logical pixels; the screen has more.
-        f = run.scale / 100
+    if factor:
         for box in [b for n in out.get("nodes", []) for b in (n.get("bbox"), n.get("point"))] + \
                 [out.get("bbox"), out.get("point")]:
             if box:
-                box[:] = [round(v * f) for v in box]
+                box[:] = [round(v * factor) for v in box]
     return out
+
+
+def _ax(run, spec, *args: str) -> dict:
+    """The same questions on macOS, answered through AX by desk's helper in the image. Without the
+    helper, the consent or an answer, desk did not look: Unread, never an empty tree."""
+    cmd = guest.macos_command([shlex.join([AXDUMP, *args])], limit=AX_SECONDS)
+    try:
+        r = guest.ssh_run(run.ssh_port, run.user, cmd, capture=True, timeout=AX_SECONDS + 30)
+    except subprocess.TimeoutExpired as e:
+        raise Unread(f"the accessibility helper did not answer within {AX_SECONDS + 30} s") from e
+    guest.lost(r, run.ssh_port, run.user, "reading the accessibility tree")
+    try:
+        out = json.loads(r.stdout)
+    except ValueError:
+        out = None
+    if not isinstance(out, dict):
+        if r.returncode in (137, 143):  # ended by the guest's time limit
+            raise Unread(f"the accessibility tree was not read within {AX_SECONDS} s (an application may not be "
+                         "answering); look at a screenshot")
+        said = " ".join((r.stderr or r.stdout).decode(errors="replace").split())[-200:]
+        base = derived_from(spec.name) or spec.name
+        raise Unread(f"{AXDUMP} in the guest does not answer desk (exit {r.returncode}"
+                     + (f": {said}" if said else "") + f"): {spec.name} was built before desk read the "
+                     f"accessibility tree of macOS; build it again (desk maintain --only {base})"
+                     + (f" and save {spec.name} again" if base != spec.name else ""))
+    if out.get("consent") is False:
+        raise Unread("macOS does not let desk read the accessibility tree: sshd-keygen-wrapper, which runs what comes "
+                     "over SSH, is not switched on in System Settings > Privacy & Security > Accessibility. Images "
+                     f"desk builds have it (desk maintain --only {derived_from(spec.name) or spec.name}); in this run, "
+                     f"switch it on there (desk exec -- {AXDUMP} --prompt lists it; desk shot, desk click; the "
+                     f"password is {spec.user}), or judge from screenshots and click by coordinates")
+    if out.get("unread"):
+        raise Unread(out["error"])
+    return out
+
+
+def _pixels(run, screen: list[int] | None) -> float | None:
+    """How many of the screenshot's pixels a point of AX's is: two on a Retina-like screen."""
+    if not screen or not screen[0]:
+        return None
+    factor = display.png_size(display.screenshot(run.dom()))[0] / screen[0]
+    return factor if abs(factor - 1) > 0.01 else None
 
 
 def _on_screen(bbox: list[int], size: tuple[int, int]) -> bool:
@@ -110,7 +166,7 @@ def format_snapshot(snap: dict, offscreen: bool = False) -> str:
         mark = " [focused]" if top["focus"] else ""
         lines.append(f"window {json.dumps(top['title'], ensure_ascii=False)} ({top['app']}){mark}")
         if top.get("unavailable"):
-            lines.append("  (contents not available through UI Automation right now: "
+            lines.append("  (contents not available right now: "
                          f"{top['unavailable'].strip()[:120]}; a popup may be in the way, look at a screenshot)")
         for n in snap["nodes"][top["start"]:nxt["start"]]:
             if n.get("offscreen") and not offscreen:
@@ -382,12 +438,12 @@ def focus(run, query: str) -> str:
         reply = winagent.request(run, cmd="focus", query=query)
         if reply.get("title") and reply.get("focused") is False:
             reply = winagent.request(run, cmd="focus", query=query)  # Windows refuses now and then
-        title = reply.get("title", "")
-        if title and reply.get("focused") is False:
-            raise DeskError(f"Windows kept {title!r} behind the window in front; keys would go to that one "
-                            "(click the window, or close what is in front)")
     else:
-        title = _helper(run, "focus", json.dumps(query))["title"]
+        reply = _helper(run, "focus", json.dumps(query))  # "focused" from macOS's, not Linux's
+    title = reply.get("title", "")
+    if title and reply.get("focused") is False:
+        raise DeskError(f"{'Windows' if run.agent_port else 'macOS'} kept {title!r} behind the window in front; "
+                        "keys would go to that one (click the window, or close what is in front)")
     if not title:
         raise DeskError(f"no window of an application or with a title containing {query!r}")
     return title
@@ -411,9 +467,10 @@ def _shown(text: str) -> str:
     return " ".join(text.replace("\ufffc", " ").split())[:400]
 
 
-def _type_over(dom, text: str, layout: str) -> bool:
-    """Select all in the field that has the focus and type `text` over it with real keys, as a user
-    does; False, having pressed nothing, when the keyboard cannot type it."""
+def _type_over(dom, text: str, layout: str, select: Callable[[], object] | None = None) -> bool:
+    """Select all in the field that has the focus (Control-A unless `select` does it) and type `text`
+    over it with real keys, as a user does; False, having pressed nothing, when the keyboard cannot
+    type it."""
     try:
         # Newlines and tabs typed would be Return and Tab: a form submitted, the focus moved.
         plan = None if any(c in text for c in "\n\t\r") else display.key_plan(text, layout)
@@ -421,7 +478,10 @@ def _type_over(dom, text: str, layout: str) -> bool:
         plan = None
     if text and plan is None:
         return False
-    display.key(dom, "ctrl+a")
+    if select:
+        select()
+    else:
+        display.key(dom, "ctrl+a")
     if not text:
         display.key(dom, "delete")
     for codes in plan or []:
@@ -432,24 +492,46 @@ def _type_over(dom, text: str, layout: str) -> bool:
 def replace_text(run, spec: dict, text: str, layout: str = "us") -> str:
     if run.agent_port:
         return _replace_text_windows(run, spec, text, layout)
-    if not _helper(run, "edit", json.dumps(spec))["focused"]:
+    dom = run.dom()
+    macos = _macos(run)
+    select = partial(_select_all, run, spec) if macos else partial(display.key, dom, "ctrl+a")
+    if macos:
+        # A click into it, as a user does: AX focuses a field without bringing its window to the front.
+        display.click(dom, *_visible_point(run, spec), run=run)
+    elif not _helper(run, "edit", json.dumps(spec))["focused"]:
         _helper(run, "set-text", json.dumps(spec), text)
         return ("the field did not take the keyboard focus, so its text was replaced through AT-SPI only, "
                 "which a web page does not notice; click into it and use desk type")
-    dom = run.dom()
-    if not _type_over(dom, text, layout):
+    pasted = not _type_over(dom, text, layout, select)
+    if pasted:
         try:
             _helper(run, "clipboard", json.dumps(text))
         except DeskError:
+            if macos:
+                raise
             _helper(run, "set-text", json.dumps(spec), text)
             return ("the text has characters the keyboard cannot type and this image cannot paste "
                     "(desk image warm), so it was replaced through AT-SPI only, which a web page does not notice")
-        display.key(dom, "ctrl+a")
-        display.key(dom, "ctrl+v")
+        select()
+        display.key(dom, "cmd+v" if macos else "ctrl+v")
     if spec["role"] == "password text":
         return ""  # it shows bullets, not the text
+    if pasted and macos:
+        display.wait_stable(dom, timeout=2, frames=2)
     shown = _helper(run, "read", json.dumps(spec))["text"]
+    if pasted and macos and shown != _shown(text):
+        # A sheet's remote fields (the Save panel's) take no Command-V either.
+        _helper(run, "set-text", json.dumps(spec), text)
+        return ("the text has characters the keyboard cannot type and pasting did not reach the field, so it "
+                "was set through AX only, which a web page may not notice")
     return "" if shown == _shown(text) else f"the field shows {shown!r} afterwards"
+
+
+def _select_all(run, spec: dict) -> None:
+    """All of a macOS field's text, through AX: a sheet's remote fields (the Save panel's) take no
+    Command-A."""
+    if not _helper(run, "select", json.dumps(spec))["done"]:
+        display.key(run.dom(), "cmd+a")
 
 
 def _replace_text_windows(run, spec: dict, text: str, layout: str) -> str:
