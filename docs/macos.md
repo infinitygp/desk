@@ -237,8 +237,8 @@ What a listing holds:
   title bar buttons are `close`, `minimize`, `zoom` and `full screen`. Marks of the direction of text
   are left out (Calculator puts one before every character it shows). Values: a field's text, a
   pop-up button's choice, a slider's number;
-- states: `focused` (the application's `AXFocusedUIElement`: AX says `AXFocused` of every cell of a
-  list that has the focus), `checked` (AXValue 1 of a check box, radio button or switch, a menu
+- states: `focused` (the frontmost application's `AXFocusedUIElement`, which takes the keys: AX
+  says `AXFocused` of every cell of a list that has the focus), `checked` (AXValue 1 of a check box, radio button or switch, a menu
   item's mark), `selected`, `expanded`, `editable` (a field whose value AX may set), `active` (the
   main window), `disabled`;
 - places in the screenshot's pixels: AX gives points from the top left of the screen, and desk
@@ -262,9 +262,9 @@ is read back afterwards. `desk focus` makes the application frontmost (`AXFrontm
 window and says when macOS kept it behind.
 
 A listing ends after 20 s and says it was cut short; each AX request may take 2 s. Without the
-consent, with an image built before its helper answered desk, or with a focused application that
-does not answer (Finder for a moment after a login), desk did not look: exit 2 with what to do,
-never an empty tree. `desk selftest` clicks 7 x 6 = in Calculator by name and reads 42 back.
+consent, with an image built before its helper answered desk, with a helper that failed, or with an
+application of the listing that does not answer, also in its middle (Finder for a moment after a
+login), desk did not look: exit 2 with what to do, never a tree without what it could not read. `desk selftest` clicks 7 x 6 = in Calculator by name and reads 42 back.
 
 Not read: the web content of Chromium and Electron applications, which they build only for a screen
 reader (AXEnhancedUserInterface, AXManualAccessibility; not tried), the status items at the right
