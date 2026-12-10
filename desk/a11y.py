@@ -34,7 +34,8 @@ def _helper(run, *args: str) -> dict:
     spec = load_image(run.image) if getattr(run, "image", None) else None
     if spec and spec.family == "macos":
         out = _ax(run, spec, *args)
-        factor = _pixels(run, out.pop("screen", None))
+        screen = out.pop("screen", None)
+        factor = _pixels(run, screen) if "error" not in out and ("nodes" in out or out.get("bbox")) else None
     else:
         if spec:
             spec.need_desktop("the accessibility tree (a11y, find, clicks by name, focus)")
@@ -78,11 +79,13 @@ def _ax(run, spec, *args: str) -> dict:
             raise Unread(f"the accessibility tree was not read within {AX_SECONDS} s (an application may not be "
                          "answering); look at a screenshot")
         said = " ".join((r.stderr or r.stdout).decode(errors="replace").split())[-200:]
-        base = derived_from(spec.name) or spec.name
-        raise Unread(f"{AXDUMP} in the guest does not answer desk (exit {r.returncode}"
-                     + (f": {said}" if said else "") + f"): {spec.name} was built before desk read the "
-                     f"accessibility tree of macOS; build it again (desk maintain --only {base})"
-                     + (f" and save {spec.name} again" if base != spec.name else ""))
+        # Missing, or the axdump of an earlier build, which takes the operation for an application.
+        if r.returncode == 127 or r.stdout.startswith(b"AXIsProcessTrusted:"):
+            base = derived_from(spec.name) or spec.name
+            raise Unread(f"{AXDUMP} in the guest does not answer desk (exit {r.returncode}: {said}): {spec.name} was "
+                         f"built before desk read the accessibility tree of macOS; build it again (desk maintain "
+                         f"--only {base})" + (f" and save {spec.name} again" if base != spec.name else ""))
+        raise Unread(f"{AXDUMP} in the guest failed (exit {r.returncode}" + (f": {said}" if said else "") + ")")
     if out.get("consent") is False:
         raise Unread("macOS does not let desk read the accessibility tree: sshd-keygen-wrapper, which runs what comes "
                      "over SSH, is not switched on in System Settings > Privacy & Security > Accessibility. Images "
@@ -166,7 +169,7 @@ def format_snapshot(snap: dict, offscreen: bool = False) -> str:
         mark = " [focused]" if top["focus"] else ""
         lines.append(f"window {json.dumps(top['title'], ensure_ascii=False)} ({top['app']}){mark}")
         if top.get("unavailable"):
-            lines.append("  (contents not available right now: "
+            lines.append("  (contents not available through UI Automation right now: "
                          f"{top['unavailable'].strip()[:120]}; a popup may be in the way, look at a screenshot)")
         for n in snap["nodes"][top["start"]:nxt["start"]]:
             if n.get("offscreen") and not offscreen:
@@ -337,7 +340,7 @@ def explain_missing(run, snap: dict | None, query: str) -> str:
         close = difflib.get_close_matches(query, list(names), n=3, cutoff=0.6)
         if close:
             lines.append("similar: " + ", ".join(f"{names[c]} {json.dumps(c, ensure_ascii=False)}" for c in close))
-    if not run.agent_port:
+    if not run.agent_port and not _macos(run):
         try:
             shell = _helper(run, "shell", "{}")
         except DeskError:

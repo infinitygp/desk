@@ -80,6 +80,7 @@ let systemWide = AXUIElementCreateSystemWide()
 struct Failure: Error {
     let message: String
     var unread = false
+    var code = AXError.success
 }
 
 struct Node {
@@ -168,13 +169,14 @@ func frame(_ a: [String: AnyObject]) -> CGRect? {
           CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
     var origin = CGPoint.zero, size = CGSize.zero
     guard AXValueGetValue(p as! AXValue, .cgPoint, &origin), AXValueGetValue(s as! AXValue, .cgSize, &size),
+          origin.x.isFinite, origin.y.isFinite, size.width.isFinite, size.height.isFinite,
           size.width >= 1, size.height >= 1 else { return nil }
     return CGRect(origin: origin, size: size)
 }
 
 func describe(_ e: AXUIElement) throws -> Node {
     let (err, a) = fetch(e, fetched)
-    guard err == .success else { throw Failure(message: "AXError \(err.rawValue)") }
+    guard err == .success else { throw Failure(message: "AXError \(err.rawValue)", code: err) }
     let axRole = text(a[kAXRoleAttribute])
     let subrole = text(a[kAXSubroleAttribute])
     let role = subroleNames[subrole] ?? roleNames[axRole] ?? words(axRole)
@@ -220,6 +222,30 @@ func describe(_ e: AXUIElement) throws -> Node {
                 states: states.sorted() + (enabled ? [] : ["disabled"]), selected: flag(a[kAXSelectedAttribute]),
                 titleElement: titleElement,
                 children: Array(((a[kAXChildrenAttribute] as? [AXUIElement]) ?? []).prefix(maxChildren)))
+}
+
+// An application that does not answer within the messaging timeout has no element missing: desk did not look.
+func busy(_ e: AXUIElement, _ code: AXError) -> Failure {
+    var pid: pid_t = 0
+    AXUIElementGetPid(e, &pid)
+    let name = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "process \(pid)"
+    return Failure(message: "\(name) does not answer accessibility requests (AXError \(code.rawValue)); it may be busy: "
+                   + "look at a screenshot, then again", unread: true)
+}
+
+func silent(_ code: AXError) -> Bool {
+    code == .cannotComplete || code == .apiDisabled
+}
+
+// An element as AX describes it, nil where it is gone (a menu closing).
+func look(_ e: AXUIElement) throws -> Node? {
+    do {
+        return try describe(e)
+    } catch let f as Failure where silent(f.code) {
+        throw busy(e, f.code)
+    } catch {
+        return nil
+    }
 }
 
 func wanted(_ n: Node, parentName: String) -> Bool {
@@ -345,7 +371,7 @@ final class Listing {
     init(limit: Int) { self.limit = limit }
 
     func walk(_ e: AXUIElement, pid: pid_t, path: [Int], depth: Int, parentName: String, clip: CGRect?,
-              ancestors: [AXUIElement]) {
+              ancestors: [AXUIElement]) throws {
         if Date().timeIntervalSince(start) > walkSeconds {
             truncated = "time"
             return
@@ -355,7 +381,7 @@ final class Listing {
             return
         }
         visited += 1
-        guard let n = try? describe(e) else { return }
+        guard let n = try look(e) else { return }
         var emit = wanted(n, parentName: parentName)
         if emit, let f = n.frame {
             let states = focused.map { CFEqual($0, e) } == true ? (n.states + ["focused"]).sorted() : n.states
@@ -386,8 +412,8 @@ final class Listing {
         // parts are its arrows and pages.
         if (n.axRole == kAXMenuBarItemRole && !n.selected) || n.axRole == kAXScrollBarRole { return }
         for (i, child) in n.children.enumerated() {
-            walk(child, pid: pid, path: path + [i], depth: emit ? depth + 1 : depth,
-                 parentName: emit ? n.name : parentName, clip: clipped(clip, by: n), ancestors: ancestors + [e])
+            try walk(child, pid: pid, path: path + [i], depth: emit ? depth + 1 : depth,
+                     parentName: emit ? n.name : parentName, clip: clipped(clip, by: n), ancestors: ancestors + [e])
         }
     }
 }
@@ -414,21 +440,20 @@ func snapshot(_ opts: [String: Any]) throws -> [String: Any] {
         let name = running.localizedName ?? running.bundleIdentifier ?? "process \(pid)"
         if let q = query, !name.lowercased().contains(q) { continue }
         let app = AXUIElementCreateApplication(pid)
-        listing.focused = element(copy(app, kAXFocusedUIElementAttribute))
+        // Every application has an element with its keyboard focus; only the frontmost one's takes the keys.
+        listing.focused = pid == focused?.1 ? element(copy(app, kAXFocusedUIElementAttribute)) : nil
         var v: AnyObject?
         let err = AXUIElementCopyAttributeValue(app, kAXChildrenAttribute as CFString, &v)
+        // What an application that does not answer shows is not known: no listing rather than one without it.
+        // Among the others, one with nothing for AX (another error) is left out.
         if err != .success && err != .noValue {
-            if !wide {
-                throw Failure(message: "\(name) does not answer accessibility requests (AXError \(err.rawValue)); it may "
-                              + "be busy: look at a screenshot, then again", unread: true)
-            }
-            listing.tops.append(["app": name, "pid": Int(pid), "title": "", "focus": false,
-                                 "start": listing.nodes.count, "unavailable": "AXError \(err.rawValue)"])
+            if silent(err) || !wide { throw busy(app, err) }
             continue
         }
         for (i, top) in ((v as? [AXUIElement]) ?? []).enumerated() {
-            let (_, a) = fetch(top, [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXMinimizedAttribute,
-                                     kAXPositionAttribute, kAXSizeAttribute])
+            let (topErr, a) = fetch(top, [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
+                                          kAXMinimizedAttribute, kAXPositionAttribute, kAXSizeAttribute])
+            if silent(topErr) { throw busy(top, topErr) }
             let role = text(a[kAXRoleAttribute])
             let isFocus = focusedWindow.map { CFEqual($0, top) } ?? false
             // Only the frontmost application's menu bar is on the screen; a tooltip not shown has no place.
@@ -438,9 +463,10 @@ func snapshot(_ opts: [String: Any]) throws -> [String: Any] {
             }
             var title = text(a[kAXTitleAttribute])
             if title.isEmpty { title = role == kAXMenuBarRole ? "menu bar" : text(a[kAXDescriptionAttribute]) }
+            if title.isEmpty { title = roleNames[role] ?? words(role) }  // the Dock's list
             let start = listing.nodes.count
             listing.tops.append(["app": name, "pid": Int(pid), "title": title, "focus": isFocus, "start": start])
-            listing.walk(top, pid: pid, path: [i], depth: 0, parentName: "", clip: nil, ancestors: [app])
+            try listing.walk(top, pid: pid, path: [i], depth: 0, parentName: "", clip: nil, ancestors: [app])
             // A tooltip's tag and the like, with nothing to list.
             if listing.nodes.count == start && role != kAXWindowRole { listing.tops.removeLast() }
         }
@@ -475,20 +501,20 @@ func find(_ spec: [String: Any]) throws -> (Node, [AXUIElement]) {
         let kids = children(e)
         at = i < kids.count ? kids[i] : nil
     }
-    if let e = at, let n = try? describe(e), same(n, spec) { return (n, chain) }
+    if let e = at, let n = try look(e), same(n, spec) { return (n, chain) }
     let deadline = Date().addingTimeInterval(searchSeconds)
     var hits: [(Node, [AXUIElement])] = []
-    func search(_ e: AXUIElement, _ above: [AXUIElement]) {
+    func search(_ e: AXUIElement, _ above: [AXUIElement]) throws {
         if hits.count > 1 || above.count > deepest || Date() > deadline { return }
-        guard let n = try? describe(e) else { return }
+        guard let n = try look(e) else { return }
         if same(n, spec) {
             hits.append((n, above))
             return
         }
         if n.axRole == kAXMenuBarItemRole && !n.selected { return }
-        for c in n.children { search(c, above + [e]) }
+        for c in n.children { try search(c, above + [e]) }
     }
-    for top in children(app) { search(top, [app]) }
+    for top in children(app) { try search(top, [app]) }
     if hits.count > 1 {
         throw Failure(message: "\(called(spec)) moved, and its application has more than one; look again (desk a11y) "
                       + "for the @ref of the one meant")
@@ -633,8 +659,10 @@ func serve(_ op: String, _ rest: [String]) -> Never {
             // All of a field's text, as Command-A does where it reaches the field: a sheet's remote fields
             // (the Save panel's) take no Command keys.
             let (n, _) = try find(spec)
-            var range = CFRange(location: 0, length: (copy(n.element, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue
-                                ?? ((copy(n.element, kAXValueAttribute) as? String)?.utf16.count ?? 0))
+            // A length AX does not say (a password field's) selects nothing: Command-A then.
+            guard let length = (copy(n.element, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue
+                    ?? (copy(n.element, kAXValueAttribute) as? String)?.utf16.count else { reply(["done": false]) }
+            var range = CFRange(location: 0, length: length)
             let done = AXValueCreate(.cfRange, &range).map {
                 AXUIElementSetAttributeValue(n.element, kAXSelectedTextRangeAttribute as CFString, $0) == .success
             } ?? false
@@ -645,12 +673,14 @@ func serve(_ op: String, _ rest: [String]) -> Never {
         case "set-text":
             let (n, _) = try find(spec)
             let err = AXUIElementSetAttributeValue(n.element, kAXValueAttribute as CFString, (extra ?? "") as CFString)
-            if err != .success { throw Failure(message: "the field did not take the text (AXError \(err.rawValue))") }
+            if err != .success {
+                throw Failure(message: "the field did not take the text through AX (AXError \(err.rawValue))", unread: true)
+            }
             reply([:])
         case "clipboard":
             NSPasteboard.general.clearContents()
             if !NSPasteboard.general.setString(arg as? String ?? "", forType: .string) {
-                throw Failure(message: "the pasteboard did not take the text")
+                throw Failure(message: "the pasteboard did not take the text", unread: true)
             }
             reply([:])
         default:

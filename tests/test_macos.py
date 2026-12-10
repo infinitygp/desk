@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from desk import a11y, calm, cli, config, disks, doctor, evidence, guest, images, macos, maintain, runs, snapshot, usb
-from desk.config import DeskError, load_image
+from desk.config import DeskError, NotDone, load_image
 from desk.virt import QEMU_NS, prepare_domain_xml
 
 IMAGES = Path(os.environ["XDG_CONFIG_HOME"]) / "desk" / "images"
@@ -757,8 +757,17 @@ class AccessibilityTree(unittest.TestCase):
         self.assertIn("No such file or directory", said)
 
     def test_a_helper_ended_by_its_time_limit_or_an_application_that_does_not_answer(self):
-        with self.answer(b"", rc=143), self.assertRaisesRegex(a11y.Unread, "not read within 50 s"):
+        for rc in (137, 143):
+            with self.subTest(rc=rc), self.answer(b"", rc=rc), self.assertRaisesRegex(a11y.Unread, "not read within 50 s"):
+                a11y.snapshot(self.run)
+        with mock.patch("desk.a11y.guest.ssh_run", side_effect=subprocess.TimeoutExpired("ssh", 80)), \
+                self.assertRaisesRegex(a11y.Unread, "did not answer within 80 s"):
             a11y.snapshot(self.run)
+        # Neither missing nor of an earlier build: a crash is not sent to an hour's rebuild.
+        for out, rc in ((b"", 134), (b"[1, 2]", 0)):
+            with self.subTest(out=out), self.answer(out, rc=rc, stderr=b"Fatal error: Unexpectedly found nil\n"), \
+                    self.assertRaisesRegex(a11y.Unread, f"axdump in the guest failed \\(exit {rc}: Fatal error"):
+                a11y.snapshot(self.run)
         busy = b'{"error": "Finder does not answer accessibility requests (AXError -25204)", "unread": true}'
         with self.answer(busy), self.assertRaisesRegex(a11y.Unread, "Finder does not answer"):
             a11y.snapshot(self.run)
@@ -804,6 +813,19 @@ class AccessibilityTree(unittest.TestCase):
             self.assertIn("axdump clipboard", self.sent[-4 if note else -3])
             self.assertIn("axdump read", self.sent[-2 if note else -1])
             self.assertEqual("axdump set-text" in self.sent[-1], bool(note))
+
+    def test_text_desk_could_not_paste_or_set_is_desks_failure_in_a_scenario(self):
+        refused = b'{"error": "the pasteboard did not take the text", "unread": true, "screen": [1280, 800]}'
+        with mock.patch("desk.a11y._visible_point", return_value=(100, 50)), mock.patch("desk.a11y.display"), \
+                self.answer(refused), self.assertRaisesRegex(a11y.Unread, "pasteboard did not take"):
+            a11y.replace_text(self.run, {"pid": 1, "path": [0], "role": "entry", "name": "To"}, "zażółć")
+        self.assertIsInstance(a11y.Unread("x"), NotDone)  # a scenario's step ends with exit 2 for it
+
+    def test_a_listing_with_nothing_to_scale_takes_no_screenshot(self):
+        with self.answer(b'{"done": "AXPress", "actions": ["AXPress"], "screen": [640, 400]}'), \
+                mock.patch("desk.a11y.display.screenshot") as shot:
+            a11y._helper(self.run, "action", "{}")
+        shot.assert_not_called()
 
     def test_a_window_macos_keeps_behind_is_not_said_to_have_the_focus(self):
         with self.answer(b'{"title": "Untitled", "focused": false, "screen": [1280, 800]}'), \
