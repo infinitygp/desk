@@ -32,8 +32,11 @@ SCENARIOS = {
         "agent_check": ["id", "-u"], "agent_expect": b"0",
         "package": "htop", "web_port": 80,
     },
-    # No accessibility tree yet: what reaches the session is told from the screen and from files.
-    "macos": {},
+    # Calculator clicked by name through AX; what typing reaches is told from a file Terminal writes.
+    "macos": {
+        "calc": "Calculator", "calc_window": "Calculator",
+        "buttons": ["7", "Multiply", "6", "Equals"], "result": ("label", "name", "42"),
+    },
     "windows": {
         "calc": "calc.exe", "calc_window": "Calculator",
         "buttons": ["Seven", "Multiply by", "Six", "Equals"], "result": ("label", "name", "Display is 42"),
@@ -89,6 +92,8 @@ def _launch(run, app: str, window: str) -> None:
         from . import winagent
 
         winagent.request(run, cmd="run", file=app)
+    elif spec.family == "macos":
+        _ssh(run, f"open -a {app}")
     else:
         _ensure(run, app, app)
         _ssh(run, guest.remote_command([app], gui=True))
@@ -212,7 +217,7 @@ def run_selftest(image: str, reboot: bool = False, keep: bool = False, spec: Ima
         nodes = a11y.snapshot(run)["nodes"]
         got = [n.get(field) for n in nodes if n["role"] == role]
         _check(want in got, f"no {role} with {field} {want!r} (saw {got[:5]})")
-        display.key(run.dom(), "alt+f4")
+        display.key(run.dom(), "cmd+q" if spec.family == "macos" else "alt+f4")
         return "7×6=42 through a11y clicks"
 
     def typing():
@@ -357,6 +362,7 @@ def run_selftest(image: str, reboot: bool = False, keep: bool = False, spec: Ima
             if spec.family == "macos":
                 step("exec over its time limit", time_limit)
                 step("click", click_menu)
+                step("a11y + click by name", calculator)
                 step("type with real key presses", terminal_typing)
                 step("push and pull", files)
             else:
