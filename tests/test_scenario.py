@@ -764,6 +764,21 @@ class ExpectState(unittest.TestCase):
             with self.assertRaisesRegex(DeskError, "'Example' is still on screen"):
                 s.wait_gone("Example", role="menu", window="gnome-shell", timeout=0.01)
 
+    def test_a_tree_that_stops_answering_is_not_an_element_that_did_not_appear(self):
+        from desk import a11y
+
+        s = self.steps()
+        listings = [{"tops": [], "nodes": [], "truncated": False}]
+
+        def snapshot(*args, **kwargs):
+            if listings:
+                return listings.pop()
+            raise a11y.Unread("Finder does not answer accessibility requests (AXError -25204)")
+
+        with mock.patch("desk.a11y.snapshot", side_effect=snapshot), mock.patch("desk.steps.time.sleep"), \
+                self.assertRaisesRegex(a11y.Unread, "could not be read.*Finder does not answer"):
+            s.wait_for("Documents", timeout=0.01)
+
     def test_a_tree_that_could_not_be_read_is_desks_failure_not_the_products(self):
         from desk import a11y
 

@@ -75,6 +75,7 @@ class Steps:
         while True:
             try:
                 full, snap, hits = self.look(name, role, exact, window)
+                error = None
             except guest.NoConnection:
                 raise  # a guest that does not answer is not a window still coming up
             except DeskError as e:
@@ -84,7 +85,8 @@ class Steps:
                 self.snap = snap
                 return fit[0]
             if time.monotonic() > deadline:
-                if full is None:
+                # Also where an earlier look read it: what the last one could not read is not known.
+                if error is not None:
                     raise a11y.Unread(f"the accessibility tree could not be read within {timeout:.0f}s: {error}")
                 if hits:
                     raise DeskError(f"{role or 'element'} {name!r} is there but not {' and '.join(states)} within "
