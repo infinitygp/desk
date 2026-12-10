@@ -55,6 +55,9 @@ desk down
   no key for.
 - Do not send `osascript` to apps (System Events, Finder): macOS asks on the screen whether
   `sshd-keygen-wrapper` may control them, and the command hangs.
+- Commands over SSH, root's too, may not read `~/Documents`, `~/Desktop` or `~/Downloads`
+  ("Operation not permitted"): save test files elsewhere (`/tmp`, `~/Pictures`), or tell from the
+  window's title that a file was saved.
 - The report has no guest logs (NOT CHECKED): read what the product logs yourself, `desk exec --
   log show --last 10m --predicate 'process == "Foo"'`, and its crash reports in
   `~/Library/Logs/DiagnosticReports`.
