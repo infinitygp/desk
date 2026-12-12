@@ -31,6 +31,7 @@ What `desk doctor` checks under "macOS", once the host names a fork:
 | the screen runs get | `vulkaninfo` (vulkan-tools) lists the GPUs; without an answer no run starts unless `macos_graphics` names the screen, since no GPU is not the same as not knowing |
 | reims-ctl, which a build needs | `macos_ctl`, else `reims-ctl` on `PATH`, and its `--version`: a problem only where it is named and does not run; where there is none, the line says that building an image needs it |
 | what Metal needs | a Vulkan that answers, asked also where `macos_graphics` forces Metal, and on a host with SELinux a GPU in it: Metal on the CPU (lavapipe) compiles code, which `svirt_t` may not run (`execmem`); kernel 7.2 or newer (older kernels give an AMD GPU wrong guest pages) and `/dev/udmabuf` open to the user. Problems only where runs would get Metal |
+| the host's memory settings, where runs get Metal | notes, not problems, as reims-ctl doctor gives them, since runs work either way: `lru_gen min_ttl_ms` above 0 lets the kernel kill a run's QEMU with RAM free (`echo 0 \| sudo tee /sys/kernel/mm/lru_gen/min_ttl_ms`, and a line in `/etc/tmpfiles.d` to keep it); with an NVIDIA card, a `vm.max_map_count` below a mapping per 4 KiB page of the largest macOS image's memory makes the GPU copy the rest of it (`sudo sysctl -w vm.max_map_count=N`, and a file in `/etc/sysctl.d`) |
 
 A host without a fork has no macOS runs and no problem for lacking one.
 

@@ -38,6 +38,13 @@ GPU_TYPES = ("PHYSICAL_DEVICE_TYPE_DISCRETE_GPU", "PHYSICAL_DEVICE_TYPE_INTEGRAT
 KERNEL = (7, 2)
 # Through which reims-vgpu shares the guest's memory with the GPU.
 UDMABUF = Path("/dev/udmabuf")
+# What reims-ctl doctor reads too (its runtime.rs): an NVIDIA GPU takes a guest's memory uncopied
+# only within vm.max_map_count, a mapping per 4 KiB page; MGLRU's thrashing guard can kill a QEMU
+# with RAM free. Both only slow or endanger runs, which work either way.
+MAX_MAP_COUNT = Path("/proc/sys/vm/max_map_count")
+MIN_TTL = Path("/sys/kernel/mm/lru_gen/min_ttl_ms")
+DRM = Path("/sys/class/drm")
+NVIDIA = "0x10de"
 # The boot screen (black, the logo, a progress bar) packs into about 0.005 bytes a pixel as PNG, the
 # desktop into 0.1 and more.
 DRAWN = 0.02
@@ -988,7 +995,63 @@ def check(family: str | None) -> tuple[str, list[str]]:
     parts.append("Metal: " + ("; ".join(metal) if metal else f"kernel {'.'.join(map(str, kernel))} and {udmabuf} as it needs"))
     if screen == "metal":
         problems += [f"macOS runs get Metal here, and {m}" for m in metal]
+        parts += memory_notes(_memory_mib() if not metal else None)
     return "; ".join(parts), problems
+
+
+def _number(path: Path) -> int | None:
+    try:
+        return int(path.read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _nvidia() -> bool:
+    """Whether the host has a GPU of NVIDIA's (its PCI vendor id), as reims-ctl asks it."""
+    for vendor in DRM.glob("*/device/vendor"):
+        try:
+            if vendor.read_text().strip() == NVIDIA:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _memory_mib() -> int | None:
+    """The most memory a macOS image defined here gives its runs; None where there is none."""
+    sizes = []
+    try:
+        for name in config.list_images():
+            try:
+                spec = config.load_image(name)
+            except DeskError:
+                continue
+            if spec.family == "macos":
+                sizes.append(spec.memory_mib)
+    except DeskError:
+        pass
+    return max(sizes, default=None)
+
+
+def memory_notes(memory_mib: int | None) -> list[str]:
+    """What the host's memory settings cost runs with Metal, as reims-ctl doctor says it: notes, not
+    problems, as the runs work either way. vm.max_map_count only for the memory of a macOS image
+    defined here, on an NVIDIA GPU, once /dev/udmabuf opens (memory_mib None otherwise)."""
+    notes = []
+    ms = _number(MIN_TTL)
+    if ms:
+        notes.append(f"note: lru_gen min_ttl_ms is {ms}, so where the kernel cannot keep the pages used in the last "
+                     f"{ms} ms it kills a process, which can be a run's QEMU, also with RAM free: echo 0 | sudo tee "
+                     f"{MIN_TTL} turns that off, the line 'w {MIN_TTL} - - - - 0' in a file in /etc/tmpfiles.d keeps it off")
+    count = _number(MAX_MAP_COUNT)
+    if memory_mib and count is not None and _nvidia():
+        want = memory_mib * 256 + 16_384 + 8_192
+        if count < want:
+            notes.append(f"note: vm.max_map_count is {count}, so the NVIDIA GPU gets copies of a {memory_mib // 1024} GiB "
+                         f"guest's memory past about {max(count - 24_576, 0) // 256} MiB, which is slower: sudo sysctl "
+                         f"-w vm.max_map_count={max(1 << (want - 1).bit_length(), 1 << 20)}, and a file in "
+                         "/etc/sysctl.d keeps it")
+    return notes
 
 
 def _ctl_line(problems: list[str]) -> str:

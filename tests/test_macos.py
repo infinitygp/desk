@@ -980,6 +980,56 @@ class Doctor(unittest.TestCase):
                 self.assertIn("kernel 7.1 is older than 7.2", line)
                 self.assertEqual(len(problems), expected)
 
+    def test_memory_settings_are_notes_as_reims_ctl_gives_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "card1" / "device").mkdir(parents=True)
+            vendor = tmp / "card1" / "device" / "vendor"
+            ttl, count = tmp / "min_ttl_ms", tmp / "max_map_count"
+            with mock.patch("desk.macos.DRM", tmp), mock.patch("desk.macos.MIN_TTL", ttl), \
+                    mock.patch("desk.macos.MAX_MAP_COUNT", count):
+                # Neither file readable: nothing to say.
+                self.assertEqual(macos.memory_notes(8192), [])
+                ttl.write_text("100\n")
+                count.write_text("1048576\n")
+                vendor.write_text("0x10de\n")
+                notes = macos.memory_notes(8192)
+                self.assertEqual(len(notes), 2)
+                self.assertIn(f"echo 0 | sudo tee {ttl}", notes[0])
+                # 8 GiB in 4 KiB pages and what the library keeps for itself, to the next power of two.
+                self.assertIn("past about 4000 MiB", notes[1])
+                self.assertIn("sudo sysctl -w vm.max_map_count=4194304", notes[1])
+                ttl.write_text("0\n")
+                self.assertEqual(len(macos.memory_notes(8192)), 1)
+                # Enough for the guest, no macOS image defined (or no udmabuf), another GPU: none.
+                count.write_text("8388608\n")
+                self.assertEqual(macos.memory_notes(8192), [])
+                count.write_text("1048576\n")
+                self.assertEqual(macos.memory_notes(None), [])
+                vendor.write_text("0x1002\n")
+                self.assertEqual(macos.memory_notes(8192), [])
+        # Sized for the macOS images defined here, none where there is none.
+        self.assertIsNone(macos._memory_mib())
+        self.assertEqual((macos_image(self).memory_mib, macos._memory_mib()), (8192, 8192))
+
+    def test_memory_notes_only_where_runs_get_metal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fork = Path(tmp) / "qemu"
+            fork.write_text("#!/bin/sh\necho 'QEMU emulator version 11.1.90'\n")
+            fork.chmod(0o755)
+            (Path(tmp) / "udmabuf").write_bytes(b"")
+            (Path(tmp) / "min_ttl_ms").write_text("100\n")
+            for screen, expected in (("metal", 1), ("vmware-svga", 0)):
+                with self.subTest(screen=screen), mock.patch("desk.config.MACOS_QEMU", str(fork)), \
+                        mock.patch("desk.macos.UDMABUF", Path(tmp) / "udmabuf"), \
+                        mock.patch("desk.macos.MIN_TTL", Path(tmp) / "min_ttl_ms"), \
+                        mock.patch("desk.config.MACOS_SCREEN", screen), mock.patch("desk.macos._enforcing", return_value=False), \
+                        mock.patch("desk.macos._vulkan", return_value=[("RTX", "PHYSICAL_DEVICE_TYPE_DISCRETE_GPU")]), \
+                        mock.patch("desk.macos.os.uname", return_value=SimpleNamespace(release="7.3.6-300.fc45.x86_64")):
+                    line, problems = macos.check("fedora")
+                self.assertEqual(line.count("lru_gen min_ttl_ms is 100"), expected)
+                self.assertEqual(problems, [])
+
     def test_doctor_fails_on_them(self):
         with mock.patch.object(doctor, "storage", return_value=([], [])), \
                 mock.patch.object(doctor, "libvirt_connection", return_value=("libvirt", None)), \
