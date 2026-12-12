@@ -166,9 +166,14 @@ drops for every other guest, and gives the run:
 `REIMS_VGPU_WINDOW=0` keeps the fork from opening a window: desk takes the screen through QEMU
 (`screendump`), as for every guest, and VNC shows the same console.
 
-Not settled for Metal: on a host with SELinux and no GPU (lavapipe), QEMU under `svirt_t` was
-refused `execmem` and crashed; it ran with `<seclabel type='none'/>`, which desk does not give.
-The device's option ROM (`romfile=`) is not passed either.
+With a GPU (an AMD one with RADV, on Fedora with SELinux enforcing) QEMU runs under libvirt's
+dynamic `svirt_t` label: the guest's `system_profiler` shows the host's GPU with Metal 3, and
+Metal's compute and render work. Session libvirt gives QEMU an `XDG_CACHE_HOME` in the domain's
+own directory (`svirt_image_t`), where the Vulkan driver keeps its shader cache, so QEMU needs
+nothing under `~/.cache` (`cache_home_t`). Without a GPU (lavapipe) QEMU under `svirt_t` was
+refused `execmem` and crashed; it ran with `<seclabel type='none'/>`, which desk does not give,
+so `desk doctor` names that case. The device's option ROM (`romfile=`) is not passed: the
+screen, input and VNC work without it.
 
 ## Starting
 
