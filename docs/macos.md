@@ -169,11 +169,13 @@ drops for every other guest, and gives the run:
 With a GPU (an AMD one with RADV, on Fedora with SELinux enforcing) QEMU runs under libvirt's
 dynamic `svirt_t` label: the guest's `system_profiler` shows the host's GPU with Metal 3, and
 Metal's compute and render work. Session libvirt gives QEMU an `XDG_CACHE_HOME` in the domain's
-own directory (`svirt_image_t`), where the Vulkan driver keeps its shader cache, so QEMU needs
-nothing under `~/.cache` (`cache_home_t`). Without a GPU (lavapipe) QEMU under `svirt_t` was
-refused `execmem` and crashed; it ran with `<seclabel type='none'/>`, which desk does not give,
-so `desk doctor` names that case. The device's option ROM (`romfile=`) is not passed: the
-screen, input and VNC work without it.
+own directory (`svirt_image_t`), which goes with the run; the Vulkan driver keeps its shader
+cache there. Those runs wrote nothing to `~/.cache/reims-vgpu-rt` (`cache_home_t`), where a run
+under `<seclabel type='none'/>` kept reims-vgpu's cache; whether SELinux refused them something
+there only the audit log tells. Without a GPU (lavapipe) QEMU under `svirt_t` was refused
+`execmem` and crashed; it ran with `<seclabel type='none'/>`, which desk does not give, so
+`desk doctor` names that case. The device's option ROM (`romfile=`) is not passed: without it
+the screen and input work and VNC answers.
 
 ## Starting
 
