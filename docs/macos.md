@@ -182,6 +182,11 @@ saved state would restore. Six starts of `desk up` with SVGA on a nested KVM hos
 (4 vCPUs, 8 GiB) took from the start of the domain 30-161 s to SSH, 57-195 s to the desktop on
 the screen and 111-333 s to a calm guest, when the run is handed over. The slowest start was the
 one during which other runs loaded the host (load 15-21); the rest of the spread is not explained.
+With Metal, on the same host given an AMD iGPU (RADV), four starts took 22-55 s to SSH, 47-85 s
+to the desktop and 100-192 s to calm. The two fastest had the host to themselves and all of the
+guest's memory on huge pages; one slower start shared the host with other runs (load 20-26), and
+in the slowest the host found huge pages for only half of the guest's memory (the fork's QEMU
+logs how much, `memory backend 'pc.ram'`).
 
 `desk up` waits for SSH, then for Dock and Finder (`ready`), then for the desktop on the screen:
 Dock and Finder run 11-29 s before macOS draws them, and the boot screen holds still meanwhile,
