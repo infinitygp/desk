@@ -49,8 +49,8 @@ desk down
   also of `desk display`; `desk usb`, `--usb` and `--usbvfiod`; `desk disk add`; `desk offline`;
   `desk browser`.
 - The screen: on a host without a GPU desk can use it is VMware's SVGA at 1280x800, without
-  Metal, so apps that need Metal fail there; on a host with one, Metal. `desk up` prints which,
-  and why.
+  Metal, so apps that need Metal fail there; on a host with one, Metal on the host's GPU at
+  1920x1080. `desk up` prints which, and why.
 - `desk type` types US key codes (the guest's ABC layout) and refuses characters that layout has
   no key for.
 - Do not send `osascript` to apps (System Events, Finder): macOS asks on the screen whether
