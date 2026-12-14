@@ -6,7 +6,10 @@ Part of the desk skill ([SKILL.md](SKILL.md)); the commands and pitfalls there a
 
 - `desk exec -- CMD` runs PowerShell as `tester`, who is an administrator with a full token, so
   `--root` changes nothing; `desk exec --agent -- CMD` runs as SYSTEM (session 0, no desktop).
-  Quoting is safe: commands reach PowerShell encoded. An exit code outside 0-255 (-196608 from
+  Quoting is safe: commands reach PowerShell encoded.
+- In `desk exec` and scenario `exec` and `root` steps, a program's stderr goes to stderr without
+  changing its exit code. A PowerShell error (a failed cmdlet, for example) gives exit 1 unless
+  the program already returned a nonzero code. An exit code outside 0-255 (-196608 from
   `powershell -File` with a missing script, 0xC0000135) is printed in full and desk exits 1.
 - Script files run under Windows' default execution policy, Restricted, in `desk exec` and in the
   programs `exec --gui` and `gui` steps start, so a product's own `.ps1` meets the refusal its users

@@ -294,7 +294,13 @@ class ImageSpec:
             "$global:LASTEXITCODE = 0; $script:deskFailed = $false\n"
             f"& {{\n{command}\n}} 2>&1 | ForEach-Object {{\n"
             "  if ($_ -is [System.Management.Automation.ErrorRecord]) {\n"
-            "    [Console]::Error.WriteLine($_.ToString()); $script:deskFailed = $true\n"
+            "    [Console]::Error.WriteLine($_.ToString())\n"
+            # With 2>&1 PowerShell 5.1 wraps a program's stderr in RemoteExceptions, with
+            # different IDs for the first and later lines. Only its exit code says it failed.
+            "    if ($_.Exception -isnot [System.Management.Automation.RemoteException] -or\n"
+            "        $_.FullyQualifiedErrorId -notin 'NativeCommandError', 'NativeCommandErrorMessage') {\n"
+            "      $script:deskFailed = $true\n"
+            "    }\n"
             "  } else { $_ }\n"
             "} | Out-String -Stream\n"
             "if ($LASTEXITCODE -lt 0 -or $LASTEXITCODE -gt 255) {\n"

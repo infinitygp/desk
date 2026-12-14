@@ -1,0 +1,15 @@
+# Run with desk scenario run to exercise Windows PowerShell 5.1 over SSH.
+image = "windows-11"
+
+[[step]]
+exec = "cmd.exe /c 'echo first 1>&2 & echo ready & echo second 1>&2'"
+rc = 0
+output = "ready"
+
+[[step]]
+root = "cmd.exe /c 'echo failed 1>&2 & exit 9'"
+rc = 9
+
+[[step]]
+exec = "Write-Error -ErrorId NativeCommandError -Message 'cmdlet failed'; cmd.exe /c 'echo progress 1>&2'"
+rc = 1
