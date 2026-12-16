@@ -22,7 +22,17 @@ copy the artifacts in, start a run, steps with the same real input as the CLI (`
 report with the steps in its timeline, exit code 0/1. Projects keep theirs in `test/desk/`.
 
 `--from N` runs steps N.. in a run left by `--keep`, to try a fixed step again without the ones
-before it.
+before it. The timeline keeps every attempt. The summary starts over at each attempt, carrying
+forward only results before N from the preceding summary for the same resolved file.
+
+Each start logs an attempt ID (also on its step results) and a SHA-256 digest of the parsed
+scenario with the build selected for this image. Desk hashes the setup first, then each full
+step in order, sorting table keys and saving the digest after each step. The final digest is
+the version. A match through step i covers its options and everything that led up to it, even
+when later steps changed. This identifies the scenario, not the contents of external artifacts.
+Older logs without these digests count only results since the last start. A retry discards
+previous results from N onwards even if it stops early. Missing steps are listed separately
+from failures and skips; without a failure they make the result `INCOMPLETE`.
 
 ## When desk could not check
 

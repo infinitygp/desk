@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import tomllib
+import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC
@@ -1138,6 +1139,26 @@ def _step(run, spec, steps: Steps, step: dict, capture=None) -> str:
     return "" if said is None else said
 
 
+def _start_attempt(run, path: Path, data: dict, **fields) -> str:
+    """Fingerprint the parsed setup and each successive prefix, before substitutions."""
+    setup = {key: value for key, value in data.items() if key != "step"}
+    digest = hashlib.sha256(json.dumps(setup, sort_keys=True).encode())
+    prefixes = []
+    for step in data.get("step", []):
+        digest.update(json.dumps(step, sort_keys=True).encode())
+        prefixes.append(digest.hexdigest())
+    attempt = uuid.uuid4().hex
+    run.log_event(
+        scenario=str(path.resolve()),
+        steps=len(prefixes),
+        attempt=attempt,
+        version=digest.hexdigest(),
+        prefixes=prefixes,
+        **fields,
+    )
+    return attempt
+
+
 def run_scenario(path: Path, keep: bool = False, image: str | None = None, no_build: bool = False,
                  result: dict | None = None) -> bool:
     """One run of the scenario; whether all steps passed. `result`, when given, is filled as the run
@@ -1173,8 +1194,8 @@ def run_scenario(path: Path, keep: bool = False, image: str | None = None, no_bu
             print(f"browser run {brun.id} ({bspec.name})", flush=True)
         if data.get("record"):
             record.start(run)
-        run.log_event(scenario=str(path.resolve()), steps=len(data.get("step", [])),
-                      start="cold" if result["cold"] else "warm", **({"build": built} if built else {}))
+        attempt = _start_attempt(run, path, data,
+                                 start="cold" if result["cold"] else "warm", **({"build": built} if built else {}))
         _copy_artifacts(run, spec, artifacts)
         if artifacts and spec.family != "windows":
             # --from must restore the same files even if a newer one now matches a glob.
@@ -1185,7 +1206,7 @@ def run_scenario(path: Path, keep: bool = False, image: str | None = None, no_bu
             usb.add(run, device)
         # The run's end (evidence.finish) stops and collects whatever is still open, failure or not.
         _observe_before(run, path, data)
-        ok = _run_steps(run, runs.spec_for(run), data, observed=observations(path, data), base=base,
+        ok = _run_steps(run, runs.spec_for(run), data, attempt=attempt, observed=observations(path, data), base=base,
                         machine=_Browser(brun, run) if brun else None, outcomes=result["steps"], artifacts=artifacts)
     finally:
         if brun:
@@ -1304,7 +1325,7 @@ def _repeat_steps(counted: list[dict]) -> None:
 def continue_scenario(path: Path, run, first: int, image: str | None = None) -> bool:
     """Steps `first`.. of the file in a run that is already there (left by --keep): no build, no
     new run. While a scenario is being written, a fixed step is tried again without the ones before
-    it; the run stays, and its report (desk down) counts each step's last attempt."""
+    it; the run stays, and its report (desk down) keeps only a matching prefix."""
     data = load(path)
     spec = load_image(image or data["image"])
     check_observations(data, spec)
@@ -1322,13 +1343,14 @@ def continue_scenario(path: Path, run, first: int, image: str | None = None) -> 
         if bid is None:
             raise DeskError(f"run {run.id} has no browser machine; run the scenario whole (it starts one)")
         machine = _Browser(runs.resolve(bid), run)
-    run.log_event(scenario=str(path.resolve()), steps=total, first=first)
+    data = for_image(data, spec.name)
+    attempt = _start_attempt(run, path, data, first=first)
     if first == 1:
         _observe_before(run, path, data)
     manifest = run.dir / "artifacts.json"
     artifacts = [Path(p) for p in json.loads(manifest.read_text())] if manifest.is_file() else []
-    ok = _run_steps(run, runs.spec_for(run), data, first, observed=observations(path, data),
-                    base=_base(path, for_image(data, spec.name)), machine=machine, artifacts=artifacts)
+    ok = _run_steps(run, runs.spec_for(run), data, first, attempt=attempt, observed=observations(path, data),
+                    base=_base(path, data), machine=machine, artifacts=artifacts)
     print(f"steps {first}-{total} passed" if ok else "scenario FAILED")
     print(f"run {run.id} still running: desk down {run.id} writes the report")
     return ok
@@ -1349,7 +1371,7 @@ def _warn(data: dict) -> None:
 
 def _run_steps(run, spec, data: dict, first: int = 1, observed: dict | None = None,
                base: Path | None = None, machine: _Browser | None = None,
-               outcomes: list | None = None, artifacts: list[Path] | None = None) -> bool:
+               outcomes: list | None = None, artifacts: list[Path] | None = None, attempt: str = "") -> bool:
     """Steps `first`.. in order, stopping at the first failure that is not soft; whether all passed.
     With a browser machine, the steps that are not GUEST_ACTIONS go to it. Each step is appended to
     `outcomes` as (index, label, passed, detail, seconds); a skipped one has passed None and its
@@ -1384,7 +1406,7 @@ def _run_steps(run, spec, data: dict, first: int = 1, observed: dict | None = No
             if "only" in step and not is_for(step, spec.name):
                 # Logged and shown, never counted as passed.
                 why = f"only on {', '.join(step['only'])}"
-                run.log_event(step=i, action=label, kind=action, skipped=why)
+                run.log_event(attempt=attempt, step=i, action=label, kind=action, skipped=why)
                 outcomes.append((i, label, None, why, 0.0))
                 print(f"SKIP  {i:>2}. {label[:60]:<60}         {why}", flush=True)
                 continue
@@ -1408,7 +1430,8 @@ def _run_steps(run, spec, data: dict, first: int = 1, observed: dict | None = No
                 elif isinstance(e, (browser.Unchecked, ObserveError, winagent.AgentGone, NotDone)):
                     lost = e  # a check desk could not make (or ask the session) says nothing about the product either
             seconds = round(time.monotonic() - t0, 1)
-            run.log_event(step=i, action=label, kind=action, ok=passed, detail=detail, seconds=seconds, **files)
+            run.log_event(attempt=attempt, step=i, action=label, kind=action, ok=passed, detail=detail,
+                          seconds=seconds, **files)
             outcomes.append((i, label, passed, detail, seconds))
             head, *rest = detail.splitlines() or [""]
             print(f"{'PASS' if passed else 'FAIL'}  {i:>2}. {label[:60]:<60} {time.monotonic() - t0:5.1f}s  "

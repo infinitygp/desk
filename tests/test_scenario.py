@@ -1196,9 +1196,9 @@ class SeveralImages(unittest.TestCase):
         data = {"step": [{"exec": "true"}, {"key": "alt+f4", "only": ["kde"]}, {"exec": "true"}]}
         with mock.patch("desk.scenario._step", return_value="") as step, mock.patch("desk.scenario.Steps"), \
                 mock.patch("sys.stdout") as out:
-            self.assertTrue(scenario._run_steps(run, spec, data))
+            self.assertTrue(scenario._run_steps(run, spec, data, attempt="a"))
         self.assertEqual(step.call_count, 2)
-        self.assertIn(mock.call(step=2, action="key alt+f4", kind="key", skipped="only on kde"),
+        self.assertIn(mock.call(attempt="a", step=2, action="key alt+f4", kind="key", skipped="only on kde"),
                       run.log_event.call_args_list)
         self.assertRegex("".join(c.args[0] for c in out.write.call_args_list), r"SKIP   2\. key alt\+f4 .*only on kde")
 
@@ -1395,13 +1395,13 @@ class StepLog(unittest.TestCase):
         got: list = []
         with mock.patch("desk.scenario._step", side_effect=["fine", scenario.StepFailed("no element\nmore")]), \
                 mock.patch("desk.scenario.Steps"), mock.patch("desk.scenario.display"), mock.patch("sys.stdout"):
-            self.assertFalse(scenario._run_steps(run, spec, data, outcomes=got))
+            self.assertFalse(scenario._run_steps(run, spec, data, outcomes=got, attempt="a"))
         calls = run.log_event.call_args_list
-        self.assertIn(mock.call(step=1, action="exec true", kind="exec", ok=True, detail="fine", seconds=mock.ANY),
+        self.assertIn(mock.call(attempt="a", step=1, action="exec true", kind="exec", ok=True, detail="fine", seconds=mock.ANY),
                       calls)
-        self.assertIn(mock.call(step=2, action="key alt+f4", kind="key", skipped="only on kde"), calls)
+        self.assertIn(mock.call(attempt="a", step=2, action="key alt+f4", kind="key", skipped="only on kde"), calls)
         # The name is the label; the kind stays the action.
-        self.assertIn(mock.call(step=3, action="close it", kind="click", ok=False, detail="no element\nmore",
+        self.assertIn(mock.call(attempt="a", step=3, action="close it", kind="click", ok=False, detail="no element\nmore",
                                 seconds=mock.ANY), calls)
         self.assertEqual(got, [(1, "exec true", True, "fine", mock.ANY), (2, "key alt+f4", None, "only on kde", 0.0),
                                (3, "close it", False, "no element\nmore", mock.ANY)])
@@ -1425,7 +1425,8 @@ class StepLog(unittest.TestCase):
         for domain, start in (("desk-r1", "cold"), ("desk-fedora-44-gnome-warm", "warm")):
             with self.subTest(start=start):
                 run, result, path = self.started(domain)
-                run.log_event.assert_any_call(scenario=str(path.resolve()), steps=1, start=start)
+                run.log_event.assert_any_call(scenario=str(path.resolve()), steps=1, start=start,
+                                              version=mock.ANY, prefixes=mock.ANY, attempt=mock.ANY)
                 self.assertEqual((result["run"], result["cold"], result["built"]), ("r1", start == "cold", True))
 
     def test_a_build_that_fails_leaves_the_collector_without_built(self):

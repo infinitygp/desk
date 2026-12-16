@@ -412,7 +412,10 @@ screenshot. `desk scenario run FILE --keep` writes the report and leaves the run
 afterwards (left alone, it is destroyed after 2 h idle). While writing a scenario, fix the failed
 step in the file and try it again in that run with `desk -r ID scenario run FILE --from N`: steps
 N.. only, no build and no new run, seconds instead of the whole scenario; the run stays, and its
-report (`desk down`) counts each step's last attempt. Finish with one whole run from the start,
+report (`desk down`) keeps results before N only through the last unchanged step of the same
+file. A different file, changed setup or older log without version information carries nothing
+over. The timeline keeps all attempts. A successful `--from` checks only the requested steps:
+look for `INCOMPLETE` and the missing step numbers in the report. Finish with one whole run from the start,
 which is what the scenario has to pass. `--no-build` skips `[build] run` in a new run and takes
 the newest files matching `artifacts` as they are (the same build on several images, or again
 after a fix in the scenario only); the output and the report say so and which files, and with no

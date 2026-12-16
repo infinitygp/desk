@@ -102,6 +102,98 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ScenarioAttempts(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.run = mock.Mock(id="r1", dir=self.root, image="fedora-44-gnome", created=99.0, ready=0.0, usbvfiod={})
+        self.run.live_domain.return_value = None
+        self.events = []
+        self.run.log_event.side_effect = lambda **ev: self.events.append({"t": 100.0, **ev})
+
+    def start(self, steps, first=1, file="a.toml", **setup):
+        from desk import scenario
+
+        self.attempt = scenario._start_attempt(self.run, self.root / file, {"step": steps, **setup}, first=first)
+        return self.attempt
+
+    def step(self, i, ok=True, attempt=None):
+        result = {"skipped": "only on kde"} if ok is None else {"ok": ok, "detail": "", "seconds": 1.0}
+        self.run.log_event(step=i, action="check", attempt=attempt or self.attempt, **result)
+
+    def report(self):
+        import json
+
+        from desk import evidence
+
+        (self.root / "log.jsonl").write_text("".join(json.dumps(ev) + "\n" for ev in self.events))
+        with mock.patch.object(evidence, "REPORTS", self.root / "reports"):
+            return (evidence.collect(self.run) / "report.md").read_text()
+
+    def test_second_file_starts_over_but_keeps_history(self):
+        self.start([{"exec": "true"}] * 246)
+        for i in range(1, 247):
+            self.step(i)
+        self.start([{"exec": "true"}] * 23, file="b.toml")
+        for i in range(1, 24):
+            self.step(i)
+        summary, timeline = self.report().split("## Timeline")
+        self.assertIn("result: passed, 23 of 23 steps passed", summary)
+        self.assertNotIn("a.toml", summary)
+        self.assertIn("a.toml", timeline)
+        self.assertIn("step 246 ok", timeline)
+        self.assertIn("b.toml", timeline)
+
+    def test_changed_option_invalidates_every_step_from_that_point(self):
+        steps = [{"exec": "true", "name": "check"}] * 4
+        self.start(steps)
+        for i in range(1, 5):
+            self.step(i)
+        self.start([steps[0], {**steps[1], "rc": 1}, *steps[2:]], first=4)
+        self.step(4)
+        md = self.report()
+        self.assertIn("result: INCOMPLETE, 2 of 4 steps passed", md)
+        self.assertIn("steps not checked for this version: 2-3", md)
+
+    def test_retry_and_then_fix_the_tail_keep_a_matching_prefix(self):
+        steps = [{"exec": "true"}, {"exec": "true", "only": ["kde"]}, {"exec": "check"}, {"exec": "old"}]
+        self.start(steps)
+        self.step(1)
+        self.step(2, None)
+        self.step(3, False)
+        self.start(steps, first=3)
+        self.step(3)
+        self.step(4, False)
+        self.start([*steps[:3], {"exec": "fixed"}], first=4)
+        self.step(4)
+        md = self.report()
+        self.assertIn("result: passed, 3 of 4 steps passed, 1 skipped", md)
+        self.assertNotIn("failed at step", md)
+        self.assertIn("step 3 FAILED", md)
+
+    def test_interrupted_retry_does_not_reuse_the_tail_or_late_results(self):
+        steps = [{"exec": "true"}] * 3
+        old = self.start(steps)
+        for i in range(1, 4):
+            self.step(i)
+        self.start(steps, first=2)
+        self.step(2, attempt=old)
+        self.assertIn("steps not checked for this version: 2-3", self.report())
+
+    def test_same_steps_under_a_different_path_or_setup_do_not_match(self):
+        steps = [{"exec": "true"}] * 2
+        for change in ({"file": "b.toml"}, {"build": {"dir": "subdir"}}):
+            with self.subTest(change=change):
+                self.start(steps)
+                self.step(1)
+                self.start(steps, first=2, **change)
+                self.step(2)
+                self.assertIn("result: INCOMPLETE, 1 of 2 steps passed", self.report())
+
+
 class Report(unittest.TestCase):
     def test_clock_steps_are_not_scenario_steps(self):
         import json
@@ -131,7 +223,7 @@ class Report(unittest.TestCase):
         self.assertIn("clock +3d in steps of 1d", md)
         self.assertIn("clock +1d in steps of 6h", md)
 
-    def test_scenario_continued_with_from_counts_each_steps_last_attempt(self):
+    def test_old_log_without_versions_cannot_prove_the_prefix(self):
         import json
         import tempfile
         from pathlib import Path
@@ -157,7 +249,8 @@ class Report(unittest.TestCase):
             run.live_domain.return_value = None
             with mock.patch.object(evidence, "REPORTS", Path(tmp) / "reports"):
                 md = (evidence.collect(run) / "report.md").read_text()
-        self.assertIn("result: passed, 3 of 3 steps passed", md)
+        self.assertIn("result: INCOMPLETE, 2 of 3 steps passed", md)
+        self.assertIn("steps not checked for this version: 1", md)
         self.assertNotIn("failed at step", md)
         self.assertIn("step 2 FAILED", md)  # the timeline keeps the first attempt
         self.assertNotIn("- build:", md)
@@ -319,7 +412,8 @@ class Timeline(unittest.TestCase):
             with mock.patch.object(evidence, "REPORTS", Path(tmp) / "reports"):
                 md = (evidence.collect(run) / "report.md").read_text()
         timeline = md.split("## Timeline", 1)[1].strip().splitlines()
-        self.assertEqual(len(timeline), 2)
+        self.assertEqual(len(timeline), 3)
+        self.assertIn("scenario `/x/a.toml` (version unknown, from step 1 of 1)", timeline[1])
         self.assertTrue(timeline[0].startswith("- +00:01 `desk exec --root -- set -e echo step && "))
         self.assertTrue(timeline[0].endswith("…`"))
         self.assertLess(max(len(line) for line in timeline), 180)

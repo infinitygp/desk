@@ -382,6 +382,56 @@ def _log(run) -> list[dict]:
     return [json.loads(line) for line in f.read_text().splitlines() if line.strip()]
 
 
+def _scenario_results(events: list[dict]) -> tuple[dict, dict[int, dict]]:
+    """Replay starts in order. Even an interrupted retry replaces the entire requested tail."""
+    current: dict = {}
+    first = 1
+    last: dict[int, dict] = {}
+    for ev in events:
+        if "scenario" in ev:
+            first = ev.get("first", 1)
+            # A prefix hash covers setup and every step through i. Old logs can show
+            # their own steps, but cannot prove a match across two starts.
+            if (
+                first > 1
+                and current.get("scenario") == ev["scenario"]
+                and current.get("version")
+                and ev.get("version")
+            ):
+                before, after = current.get("prefixes", []), ev.get("prefixes", [])
+                last = {
+                    i: step
+                    for i, step in last.items()
+                    if i < first
+                    and i <= min(len(before), len(after))
+                    and before[i - 1] == after[i - 1]
+                }
+            else:
+                last = {}
+            current = ev
+        elif current and "step" in ev and ("ok" in ev or "skipped" in ev):
+            i = ev["step"]
+            if (
+                ev.get("attempt") == current.get("attempt")
+                and first <= i <= current["steps"]
+            ):
+                last[i] = ev
+    return current, last
+
+
+def _step_ranges(numbers: list[int]) -> str:
+    ranges: list[str] = []
+    start = end = 0
+    for i in numbers:
+        if not ranges or i != end + 1:
+            start = i
+            ranges.append(str(i))
+        else:
+            ranges[-1] = f"{start}-{i}"
+        end = i
+    return ", ".join(ranges)
+
+
 def collect(run, diff: bool = False) -> Path:
     """Write REPORTS/<run>/report.md with the timeline, guest problems and optional file changes."""
     out = REPORTS / run.id
@@ -439,23 +489,28 @@ def collect(run, diff: bool = False) -> Path:
     events = _log(run)
     # Scenario steps; `desk clock --step` logged its step size as "step" before it had a name of its own.
     stepped = [ev for ev in events if "step" in ev and "ok" in ev]
-    # The latest start: `scenario run --from N` goes on in the same run, maybe with a changed file.
-    scenario = next((ev for ev in reversed(events) if "scenario" in ev), None)
+    scenario, last = _scenario_results(events)
     if scenario:
-        # Each step's last attempt; the timeline below keeps every one.
-        last = sorted({ev["step"]: ev for ev in stepped}.values(), key=lambda ev: ev["step"])
-        failed = [ev for ev in last if not ev["ok"]]
-        # Steps `only` leaves out on this image: shown, and not counted as passed.
-        skipped = {ev["step"] for ev in events if "step" in ev and "skipped" in ev} - {ev["step"] for ev in last}
-        total = scenario.get("steps", len(last))
+        total = scenario["steps"]
+        missing = [i for i in range(1, total + 1) if i not in last]
+        failed = [ev for ev in last.values() if ev.get("ok") is False]
+        skipped = sum("skipped" in ev for ev in last.values())
+        passed = sum(ev.get("ok") is True for ev in last.values())
         md += ["## Scenario", "", f"- file: `{scenario['scenario']}`"]
+        if "version" in scenario:
+            md.append(f"- version: `{scenario['version']}`")
         # The start that copied the artifacts; `--from N` goes on without a build of its own.
-        built = next((ev["build"] for ev in events if "build" in ev), None)
+        built = next((ev["build"] for ev in events
+                      if "build" in ev and ev.get("scenario") == scenario["scenario"]), None)
         if built:
             md.append(f"- build: {built}")
-        md.append(f"- result: {'FAILED' if failed or len(last) + len(skipped) < total else 'passed'}, "
-                  f"{len(last) - len(failed)} of {total} steps passed"
-                  + (f", {len(skipped)} skipped on {run.image} (only)" if skipped else ""))
+        result = "FAILED" if failed else "INCOMPLETE" if missing else "passed"
+        md.append(
+            f"- result: {result}, {passed} of {total} steps passed"
+            + (f", {skipped} skipped on {run.image} (only)" if skipped else "")
+        )
+        if missing:
+            md.append(f"- steps not checked for this version: {_step_ranges(missing)}")
         for ev in failed:
             first, _, rest = ev["detail"].partition("\n")
             md.append(f"- failed at step {ev['step']} ({one_line(ev['action'])}): {first}"
@@ -542,6 +597,14 @@ def collect(run, diff: bool = False) -> Path:
         elif "rc" in ev:
             if ev["rc"] != 0 and md and md[-1].startswith("- "):
                 md[-1] += f" → exit {ev['rc']}"
+        elif "scenario" in ev:
+            version = ev.get("version", "unknown")[:12]
+            md.append(
+                f"- {stamp} scenario `{ev['scenario']}` (version {version}, "
+                f"from step {ev.get('first', 1)} of {ev['steps']})"
+            )
+            if "build" in ev:
+                md.append(f"  - build: {ev['build']}")
         elif "step" in ev and "ok" in ev:
             mark = "ok" if ev["ok"] else "FAILED"
             detail = ev["detail"].split("\n", 1)[0]
