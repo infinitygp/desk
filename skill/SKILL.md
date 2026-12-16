@@ -158,6 +158,33 @@ guest shell; `--root` and `--gui` apply to the whole snippet.
   itself; `fedora-44-gnome-cockpit`'s browsers trust its own) show the browser's warning on every new
   run: `desk click --name Advanced`, then `desk click --name Proceed` (it scrolls itself).
 
+## Comparing performance on one VM
+
+`desk measure --wait 30` waits up to 30 seconds for a quiet host and prints JSON. Give
+`-r ID` or set `DESK_RUN` to allow that VM and subtract its CPU time. Without either, even
+a single VM counts as another one. To compare two versions, prepare one run, then wrap each
+trial separately (use new output files):
+
+```bash
+desk -r bench measure --max-cpu 5 --wait 60 -o a.json -- desk exec -- './bench-a'
+desk -r bench measure --max-cpu 5 --wait 60 -o b.json -- desk exec -- './bench-b'
+```
+
+The host command after `--` gets `DESK_RUN=bench`. It can also be `desk scenario run FILE
+--from N` for steps in that run. Start the VM **before** measuring: a new VM started by a
+plain `scenario run` counts as interference. The check neither reserves the host nor keeps
+the VM alive. Normal scenarios can still run alongside it.
+
+- Defaults: no other active VM on desk's local libvirt connection, at most 10% of total
+  host CPU outside the selected VM and 1% memory pressure (`--max-memory-psi`, PSI full
+  avg60, always below 5%). The wait (`--wait`, 60 s) is separate from the command
+  (`--timeout`, 600 s; set a shorter guest timeout on `desk exec`).
+- Compare only `status: measured` with the expected `exit_code`. `duration_seconds` times
+  the host command, including any SSH overhead, without `wait_seconds`. `ready` is a check
+  alone. `disturbed` (see `during` for seconds and reasons) or `unavailable` (see `error`)
+  means discard the trial, exit 2, even if the command failed. Otherwise its exit status
+  passes through. No automatic retry.
+
 ## Evidence report
 
 `desk down` first writes `reports/<run>/report.md` under desk's home and prints its path: how the

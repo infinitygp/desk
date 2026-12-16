@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from dataclasses import fields, replace
 from datetime import datetime
 from pathlib import Path
@@ -409,6 +410,26 @@ def cmd_report(args) -> None:
 def cmd_diff(args) -> None:
     run = runs.resolve(args.run)
     print(evidence.format_changes(evidence.file_changes(run, all_paths=args.all), limit=args.limit))
+
+
+def cmd_measure(args) -> None:
+    from .measure import measure, validate
+
+    command = args.command
+    if command and (command[0] != "--" or len(command) == 1 or not args.output):
+        raise DeskError("use desk measure -o FILE -- COMMAND ... to measure a host command")
+    limits = args.max_cpu, args.max_memory_psi, args.wait, args.timeout
+    validate(*limits)
+    run_id = args.run or os.environ.get("DESK_RUN")
+    with open(args.output, "x") if args.output else nullcontext(sys.stdout) as out:
+        report = measure(run_id, command[1:], *limits)
+        print(json.dumps(report, indent=2), file=out)
+    if report["status"] == "unavailable":
+        raise DeskError(report["error"])
+    if report["status"] == "disturbed":
+        raise DeskError(f"host conditions changed during measurement (see {args.output})")
+    if command:
+        sys.exit(_exit_status(report["exit_code"]))
 
 
 def cmd_ls(args) -> None:
@@ -1475,6 +1496,40 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--all", action="store_true", help="include routine paths (logs, caches, package db)")
     p.add_argument("--limit", type=int, default=200, help="max paths per category")
     p.set_defaults(func=cmd_diff)
+
+    p = sub.add_parser(
+        "measure",
+        help="wait for a quiet host and optionally monitor one command",
+        description="Check CPU, memory pressure and other VMs. Exclude only -r ID or $DESK_RUN. "
+        "Without a command print JSON. With -o FILE -- COMMAND, run once and record conditions; "
+        "exit 2 for unavailable or disturbed measurements, otherwise pass on the command's status.",
+    )
+    p.add_argument(
+        "--max-cpu",
+        type=float,
+        default=10,
+        help="host CPU percent outside the selected VM (default 10)",
+    )
+    p.add_argument(
+        "--max-memory-psi",
+        type=float,
+        default=1,
+        help="memory full avg60 percent (default 1, always <5)",
+    )
+    p.add_argument("--wait", type=int, default=60, help="seconds to wait for the host (default 60)")
+    p.add_argument(
+        "--timeout",
+        type=int,
+        default=600,
+        help="command time limit in seconds (default 600)",
+    )
+    p.add_argument("-o", "--output", help="new JSON file (required with a command)")
+    p.add_argument(
+        "command",
+        nargs=argparse.REMAINDER,
+        help="-- COMMAND ... on the host; inherits DESK_RUN",
+    )
+    p.set_defaults(func=cmd_measure)
 
     p = sub.add_parser("ls", help="list runs")
     p.add_argument("--json", action="store_true", help="a JSON array (docs/runs.md, \"Run list as JSON\")")

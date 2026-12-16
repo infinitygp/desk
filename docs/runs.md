@@ -13,6 +13,35 @@ and [skill/system.md](../skill/system.md); USB devices have a file of their own,
 - [Watching a run](#watching-a-run)
 - [Programs that show runs](#programs-that-show-runs)
 - [Run list as JSON](#run-list-as-json)
+- [Host conditions for a measurement](#host-conditions-for-a-measurement)
+
+## Host conditions for a measurement
+
+`desk measure` (`desk/measure.py`) observes the local host from outside the run, without
+the state lock, a hold, screenshots or a guest command. It samples roughly every half
+second and once at the end of the command. The first acceptable interval lets the command
+start once. This is a sample, not a reservation: short bursts between readings can go
+unnoticed. A separate sampler keeps a stalled libvirt call from holding up the deadline.
+
+The JSON records `limits`, the selected `run` and its `created` time when given, and the
+`before` and `during` samples. `seconds` is the offset of the reading from the start of
+its phase. `started` is the command's Unix start time; durations use a monotonic clock.
+Each sample lists all violations in `reasons`:
+
+- `cpu`: `cpu_percent` is the share of all host CPU ticks spent outside idle and I/O
+  wait, less the selected domain's CPU time (as in `desk/calm.py`). Linux includes guest
+  ticks in user time. The final fraction of a second can be noisy; a tail under 100 ms
+  also uses the preceding command interval when available. Host-side helpers still count.
+- `memory`: `memory_full_avg60` from Linux PSI measures the fraction of time all
+  non-idle tasks stalled for memory over the last minute, in percent. It must not exceed
+  the requested limit or reach the startup safety threshold. Unreadable PSI invalidates
+  the measurement. `desk up` retains its own memory checks.
+- `other_vms`: names of other active domains on the configured libvirt connection,
+  even those without a run directory. The run's disk identifies its domain; a changed
+  domain ID or missing VM invalidates the measurement.
+
+Use the JSON `status` to distinguish a command that itself exited 2 from a missing or
+disturbed measurement. See [the comparison example](../skill/SKILL.md#comparing-performance-on-one-vm).
 
 ## Monitors
 

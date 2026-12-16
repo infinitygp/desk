@@ -406,12 +406,19 @@ def _promised_mib() -> int:
     return promised
 
 
+def memory_pressure() -> float:
+    """PSI full avg60. A measurement needs a reading even where startup can do without it."""
+    for line in Path("/proc/pressure/memory").read_text().splitlines():
+        if line.startswith("full "):
+            value = float(dict(kv.split("=") for kv in line.split()[1:])["avg60"])
+            if 0 <= value <= 100:
+                return value
+    raise ValueError("missing or invalid full avg60")
+
+
 def _memory_stall_percent() -> float:
-    """PSI "full avg60" of memory, 0 where the kernel has no PSI."""
     try:
-        for line in Path("/proc/pressure/memory").read_text().splitlines():
-            if line.startswith("full "):
-                return float(dict(kv.split("=") for kv in line.split()[1:])["avg60"])
+        return memory_pressure()
     except (OSError, KeyError, ValueError):
         pass
     return 0.0
