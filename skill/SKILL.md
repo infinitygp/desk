@@ -498,8 +498,8 @@ then (`runs/<id>/failed-start.png`).
   dependencies is missing there, exactly as on a user's machine. Report that rather than
   silently installing it; install it afterwards only to continue the test.
 - `desk selftest <image>` checks the image and the harness end to end. `desk maintain` renews
-  the images in use on the host, those with a warm state (rebuilds, selftests, switches builds), when it is run, by hand or
-  from the weekly timer a host may have (`desk doctor` says). After changing a block in
+  images with a warm state and installed macOS images, skipping derived images. Run it by hand or
+  from the optional weekly timer (`desk doctor` says whether it is on). After changing a block in
   `images/` of the source repository, run `desk maintain --only <name>` for an image that uses it:
   it rebuilds what changed and switches only after the selftest passes (`desk image build --force`
   / `desk image warm --force` switch without testing).

@@ -11,6 +11,11 @@ it on a host that has reims-vgpu's QEMU and reims-ctl (`desk doctor`, its macOS 
 --only macos-26` builds and selftests it in about an hour. Where `desk image list` does not show it
 and the host has no reims-ctl, tell the user.
 
+After the first build, `desk maintain` selftests macOS on each run (weekly with the optional
+timer). It reinstalls when the install definition changes, not because of the build's age.
+If `desk image list` says `last selftest was of another build`, check the current base with
+`desk selftest macos-26`, or build it first if the state is `-`.
+
 ```bash
 desk up macos-26                              # boots cold every time: ~1 min to the desktop, then until calm
 desk push build/Foo.pkg /tmp/

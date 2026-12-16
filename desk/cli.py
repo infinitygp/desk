@@ -209,7 +209,11 @@ def _image_list() -> None:
         if "selftest" in st:
             s = st["selftest"]
             test = f"{s['passed']}/{s['total']} {time.strftime('%m-%d %H:%M', time.localtime(s['t']))}"
-            if spec.warm_dir.exists() and s.get("warm") != str(spec.warm_dir.resolve()):
+            if spec.family == "macos":
+                stale_test = not spec.base_dir.exists() or s.get("base") != str(spec.base_dir.resolve())
+            else:
+                stale_test = spec.warm_dir.exists() and s.get("warm") != str(spec.warm_dir.resolve())
+            if stale_test:
                 notes.append("last selftest was of another build")
         left = days_left(spec)
         if left is not None:

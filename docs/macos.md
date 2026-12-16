@@ -53,6 +53,12 @@ Nothing of Apple's is in desk: no installer, no disk, no OpenCore image, no SMC 
   recovery's installer fetches (about 14 GB), and the Command Line Tools come from Apple;
 - about 40 GB for the disk, and an hour.
 
+Once the base build exists, `desk maintain` (including the optional weekly timer) selftests it
+even though macOS has no warm state. It reinstalls only when the install definition changes,
+never on age alone. `desk image list` marks the last selftest as being of another build if its
+base is no longer current or the image has no build. Older results that did not record a base
+get the same note until the next selftest.
+
 desk runs reims-ctl with its files in `<home>/cache/reims-ctl` and the fork as its QEMU
 (`REIMS_CTL_QEMU`): one unpacked from an archive would take the archive's own QEMU, which does not
 start on Fedora, and the user's own reims-ctl VMs and settings stay as they are.
@@ -227,7 +233,8 @@ compiles in the guest ([Images](#images)), answers over SSH, as the account, the
 `desk/guest_a11y.py` answers on Linux and `uia.ps1` on Windows, in the same JSON (`axdump
 snapshot|resolve|scroll|action|focus|select|read|set-text|clipboard JSON`), each within 50 s in the
 guest. What runs over SSH may use AX because of the image's consent for `sshd-keygen-wrapper`. A
-change to `axdump.swift` changes the image's definition: `desk maintain` builds the image again.
+change to `axdump.swift` changes the install definition: the next `desk maintain` rebuilds an
+installed image and selftests it before switching.
 
 What a listing holds:
 

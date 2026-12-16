@@ -7,9 +7,10 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
 
-from . import a11y, calm, display, guest, macos, runs
+from . import a11y, calm, display, guest, images, macos, runs
 from .config import Busy, DeskError, ImageSpec, load_image
 
 
@@ -174,6 +175,11 @@ def run_selftest(image: str, reboot: bool = False, keep: bool = False, spec: Ima
     if spec.family == "macos":
         macos.qemu()
         macos.graphics()
+        # A manual selftest can outlive a switch of the current build. Boot and record the same one.
+        if not spec.base_version and (base := images.current(spec.base_dir)):
+            spec = replace(
+                spec, base_version=base.name.removeprefix(f"{spec.base_name}.")
+            )
     # A build under test (desk maintain) must restore its warm state; so must any image that has
     # a usable one. Only where none is to be had is a cold boot what the step checks.
     cold_reason = runs.cold_reason(spec)
@@ -382,6 +388,11 @@ def run_selftest(image: str, reboot: bool = False, keep: bool = False, spec: Ima
     print(f"{len(results) - len(failed)}/{len(results)} passed" + (f"; run kept: {run.id}" if keep and run else ""))
     from .maintain import record
 
+    build = (
+        {"base": str(spec.base_dir.resolve())}
+        if spec.family == "macos"
+        else {"warm": str(spec.warm_dir.resolve())}
+    )
     record(image, "selftest", ok=not failed, passed=len(results) - len(failed), total=len(results),
-           reboot=reboot, warm=str(spec.warm_dir.resolve()), failed=[f"{n}: {d}" for n, _, d in failed])
+           reboot=reboot, **build, failed=[f"{n}: {d}" for n, _, d in failed])
     return not failed

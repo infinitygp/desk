@@ -1,5 +1,7 @@
 import io
+import json
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -1300,6 +1302,90 @@ class HostCannot(unittest.TestCase):
         with mock.patch("desk.macos.subprocess.run", side_effect=subprocess.TimeoutExpired("qemu-img", 1)), \
                 self.assertRaisesRegex(DeskError, "did not end within 10 min"):
             macos._copy(Path("/vm/disk.qcow2"), Path("/base/disk.qcow2"))
+
+
+class Maintenance(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        self.spec = macos_image(self)
+        for target in ("desk.config.BASE", "desk.maintain.BASE", "desk.cli.BASE"):
+            self.enterContext(mock.patch(target, home / "base"))
+        self.enterContext(mock.patch("desk.maintain.STATUS", home / "status.json"))
+        self.enterContext(mock.patch("desk.maintain.MAINTAIN", home))
+
+    def build(self, version="20261001-030000"):
+        build = replace(self.spec, base_version=version).base_dir
+        build.mkdir(parents=True)
+        (build / "domain.xml").write_text("<domain/>")
+        (build / "disk.qcow2").touch()
+        (build / "meta.json").write_text(
+            json.dumps(
+                {
+                    "created": time.time() - 40 * 86400,
+                    "fingerprint": images.install_fingerprint(self.spec),
+                }
+            )
+        )
+        images.promote(self.spec.base_dir, build)
+        return build
+
+    def plan(self, only=None):
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertTrue(maintain.maintain(only=only, dry_run=True))
+        return next(line for line in out.getvalue().splitlines() if "macos-26:" in line)
+
+    def test_only_an_explicit_request_installs_an_unbuilt_image(self):
+        self.assertIn("macos-26: not in use on this host, left alone", self.plan())
+        self.assertIn("macos-26: new install (not built)", self.plan("macos-26"))
+
+    def test_a_change_to_the_helper_but_not_age_reinstalls_the_image(self):
+        root = self.spec.base_dir.parent.parent
+        block = shutil.copytree(self.spec.dir, root / "distros" / "macos")
+        with (
+            mock.patch("desk.config.BLOCK_ROOTS", (root,)),
+            mock.patch("desk.maintain.list_images", return_value=["macos-26"]),
+        ):
+            self.spec = load_image("macos-26")
+            self.build()
+            self.assertIn("macos-26: up to date, selftest only", self.plan())
+            (block / "axdump.swift").write_text("// changed\n")
+            self.assertIn(
+                "macos-26: new install (install definition changed)", self.plan()
+            )
+
+    def listing(self):
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            cli._image_list()
+        return next(
+            line for line in out.getvalue().splitlines() if line.startswith("macos-26 ")
+        )
+
+    def test_the_result_follows_the_build_that_booted_even_if_the_link_moves(self):
+        from desk import selftest
+
+        tested = self.build()
+
+        def start(spec, **kwargs):
+            self.assertEqual(spec.base_dir.resolve(), tested)
+            self.build("20261201-030000")
+            raise DeskError("could not boot")
+
+        with (
+            mock.patch("desk.macos.qemu"),
+            mock.patch("desk.macos.graphics"),
+            mock.patch("desk.runs.up", side_effect=start),
+            mock.patch("sys.stdout"),
+        ):
+            self.assertFalse(selftest.run_selftest("macos-26"))
+        note = "last selftest was of another build"
+        self.assertIn(note, self.listing())
+        images.promote(self.spec.base_dir, tested)
+        self.assertIn("0/1", self.listing())
+        self.assertNotIn(note, self.listing())
+        self.spec.base_dir.unlink()
+        self.assertIn(note, self.listing())
 
 
 class ColdAlways(unittest.TestCase):

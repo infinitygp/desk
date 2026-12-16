@@ -305,12 +305,13 @@ Every install and every warm state is a build of its own, `base/<image>.<version
 - its install definition changed, or
 - its licence (`expiry`, the Windows evaluation) has less than 14 days left,
 
-and re-warms the images whose definition changed.
+and re-warms the images whose definition changed. [macOS](macos.md) has no warm state and
+sets no `rebuild_days`: only a change to the install definition calls for a new install.
 
 New builds are selftested next to the current ones and become current only when every member of
 the family passes; otherwise the current builds stay, and `desk up` and `desk image list` show
 the failure. An image with `calm_seconds` must also stay calm for that long after its start
-(Windows).
+(Windows and macOS).
 
 ### What a failed or stuck build leaves
 
@@ -324,10 +325,11 @@ the failure. An image with `calm_seconds` must also stay calm for that long afte
 
 ### Maintenance is optional
 
-Maintenance is an offer, not a duty: it looks after the images with a warm state, the ones in use
-on the host, and builds no other unless `--only NAME` asks for it. It runs when somebody runs it or
-weekly from the optional timer (12 hours at most); without the timer, images are as old as their
-last build. `desk up` warns three weeks before a licence runs out and refuses an expired image.
+`desk maintain` looks after images with a warm state and macOS images with a current base build.
+It skips derived images. Adding a definition alone never triggers an install: use `--only NAME`
+for the first build. Run maintenance by hand or from the optional weekly timer (12 hours at most).
+Even when nothing needs rebuilding, maintenance runs the selftest. `desk up` warns three weeks
+before a licence runs out and refuses an expired image.
 
 ```bash
 bin/desk maintain --dry-run         # what is due

@@ -151,12 +151,13 @@ def families(broken: dict[str, str] | None = None) -> dict[str, list[str]]:
 
 
 def selected(base: str, members: list[str], only: str | None) -> list[str]:
-    """The members of a family that maintenance looks after: those the host has a warm state of,
-    and the one `--only` names. A host keeps the images it tests on; an image nobody built or
-    warmed here is not installed because a timer went off. [] leaves the family alone."""
+    """Look after warm states, installed macOS images (which always boot cold) and the
+    member `--only` names. [] leaves the family alone."""
     chosen = [m for m in members if m == only or images.current(WARM / m) is not None]
-    if images.current(BASE / base) is None and only not in members:
-        return []
+    if images.current(BASE / base) is None:
+        return chosen if only in members else []
+    if base not in chosen and load_image(base).family == "macos":
+        chosen.insert(0, base)
     return chosen
 
 
