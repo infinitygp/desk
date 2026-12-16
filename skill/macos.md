@@ -58,6 +58,10 @@ desk down
 - Commands over SSH, root's too, may not read `~/Documents`, `~/Desktop` or `~/Downloads`
   ("Operation not permitted"): save test files elsewhere (`/tmp`, `~/Pictures`), or tell from the
   window's title that a file was saved.
-- The report has no guest logs (NOT CHECKED): read what the product logs yourself, `desk exec --
-  log show --last 10m --predicate 'process == "Foo"'`, and its crash reports in
-  `~/Library/Logs/DiagnosticReports`.
+- `desk report` and `desk down` list process crashes (time, name and exception, `.ips` files
+  beside the report), unified log errors and faults (`journal.txt`) and package installs with
+  receipts since `desk up` returned. No launchd failure count. Even a clean guest logs errors:
+  check the process and PID. Desk skips noisy system services (radios, iCloud) and recurring
+  system messages. For the unfiltered log of one app, `desk exec -- /usr/bin/log show --last 10m
+  --predicate 'process == "Foo"'`. Crash reports can arrive late: if one is missing, check both
+  `~/Library/Logs/DiagnosticReports` and `/Library/Logs/DiagnosticReports` before `desk down`.

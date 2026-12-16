@@ -168,8 +168,9 @@ timeline of every desk command with its exit code and the screenshots taken. `de
 adds the files the run changed. Without `--keep`, `desk down` deletes the run's directory (disk,
 snapshots, extra disks); screenshots and logs stay in the report. Point the user to the report
 and summarise what it found; read `journal.txt` / `avc.txt` next to it before blaming the product
-for a warning. A report that says "NOT CHECKED" could not ask the guest (it was unreachable):
-that is no clean bill, so say that the guest's logs were not looked at.
+for a warning. On macOS the report lists `.ips` crashes, unified log errors and faults and package
+installs instead (see [macos.md](macos.md)). `NOT CHECKED` means desk could not complete a check:
+say which evidence was missing and why.
 
 Record a video (`desk up --record`, or `desk record start` before the interesting part) when the
 user will want to see the flow itself: a walkthrough of a feature, an installer, a bug that needs

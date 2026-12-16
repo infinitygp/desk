@@ -691,10 +691,142 @@ class Refused(unittest.TestCase):
                 self.assertRaisesRegex(DeskError, "Linux guests"):
             browser.console(self.run)
 
-    def test_the_report_says_the_logs_were_not_read(self):
-        with mock.patch("desk.evidence.load_image", return_value=self.spec), \
-                self.assertRaisesRegex(DeskError, "does not read the logs of macOS guests"):
-            evidence.guest_problems(self.run)
+
+class GuestLogs(unittest.TestCase):
+    def setUp(self):
+        self.spec = macos_image(self)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.run = mock.Mock(
+            id="m1",
+            image="macos-26",
+            ssh_port=1,
+            user="desk",
+            dir=Path(tmp.name),
+            created=100.0,
+            ready=140.0,
+            since=140.0,
+            clock_offset=0.0,
+            usbvfiod={},
+        )
+
+    def report(self, *answers):
+        with (
+            mock.patch("desk.evidence.load_image", return_value=self.spec),
+            mock.patch.object(evidence, "REPORTS", Path(tempfile.mkdtemp(dir=self.run.dir))),
+            mock.patch.object(guest, "ssh_run", side_effect=answers) as ssh,
+        ):
+            self.out = evidence.collect(self.run)
+            self.ssh = ssh
+        return (self.out / "report.md").read_text()
+
+    def test_a_failed_read_never_counts_as_zero(self):
+        for answer, reason in [
+            (
+                subprocess.CompletedProcess([], 255, b"", b"Connection refused"),
+                "no SSH connection",
+            ),
+            (
+                subprocess.CompletedProcess([], 143, b"partial", b""),
+                "timed out in the guest",
+            ),
+            (subprocess.TimeoutExpired("ssh", 150), "SSH timed out"),
+            (
+                subprocess.CompletedProcess([], 1, b"", b"Operation not permitted"),
+                "Operation not permitted",
+            ),
+        ]:
+            with self.subTest(reason=reason):
+                md = self.report(answer, answer, answer)
+                self.assertIn("NOT CHECKED", md)
+                self.assertIn(reason, md)
+                self.assertNotIn(": 0\n", md)
+
+    def test_journal_filters_system_paths_and_requires_completion(self):
+        import json
+        from desk.guest_macos_logs import journal
+
+        def entry(path):
+            return json.dumps(
+                dict(
+                    processImagePath=path,
+                    timestamp="2026-12-10 12:00:00+0100",
+                    eventMessage="two\nlines",
+                    messageType="Fault",
+                    processID=82,
+                )
+            )
+
+        entries = [entry("/usr/sbin/BlueTool"), entry("/tmp/BlueTool")]
+        self.assertEqual(
+            list(journal([*entries, '{"count":2,"finished":1}'])),
+            ["2026-12-10 12:00:00+0100 Fault BlueTool[82]: two lines"],
+        )
+        for records in (entries, [*entries, '{"count":3,"finished":1}']):
+            with self.assertRaisesRegex(ValueError, "complete log"):
+                list(journal(records))
+
+    @staticmethod
+    def ok(data):
+        return subprocess.CompletedProcess([], 0, data, b"")
+
+    def test_report_counts_from_ready_and_keeps_the_files(self):
+        import base64
+        import json
+
+        def ips(name, when):
+            content = (
+                b'{"bug_type":"309"}\n'
+                + json.dumps(
+                    dict(
+                        captureTime=when,
+                        procName="Example",
+                        exception={"type": "EXC_CRASH"},
+                    )
+                ).encode()
+            )
+            return json.dumps(dict(name=name, data=base64.b64encode(content).decode())).encode() + b"\n"
+
+        reports = (
+            ips("Old.ips", "1970-01-01 01:02:10.0000 +0100")
+            + ips("Example.ips", "1970-01-01 01:02:30.0000 +0100")
+            + b"=== end\n"
+        )
+        log = b"1970-01-01 01:02:29 Error Example[82]: failed\n"
+        packages = b"package-id: old\ninstall-time: 110\n\npackage-id: new\nversion: 1.0\ninstall-time: 145\n"
+        md = self.report(self.ok(log + b"=== end\n"), self.ok(packages), self.ok(reports))
+        self.assertNotIn("NOT CHECKED", md)
+        self.assertNotIn("failed units", md)
+        self.assertIn("crashes (.ips): 1", md)
+        self.assertIn("01:02:30.0000 +0100 Example EXC_CRASH (Example.ips)", md)
+        self.assertIn("errors and faults in the unified log: 1", md)
+        self.assertEqual((self.out / "journal.txt").read_bytes(), log)
+        self.assertEqual((self.out / "packages.txt").read_text(), "new 1.0\n")
+        self.assertEqual(
+            (self.out / "Example.ips").read_bytes(),
+            base64.b64decode(json.loads(reports.splitlines()[1])["data"]),
+        )
+        self.assertIn("journal 140.0", self.ssh.call_args_list[0].args[2])
+
+    def test_partial_failures_keep_confirmed_findings(self):
+        import base64
+        import json
+
+        content = (
+            b'{"bug_type":"309"}\n{"captureTime":"1970-01-01 00:03:00.0000 +0000",'
+            b'"procName":"Example","exception":{"type":"EXC_BAD_ACCESS"}}'
+        )
+        reports = (
+            b'{"name":"broken.ips","data":""}\n'
+            + json.dumps(dict(name="Example.ips", data=base64.b64encode(content).decode())).encode()
+            + b"\n=== end\n"
+        )
+        md = self.report(self.ok(b"partial"), self.ok(b""), self.ok(reports))
+        self.assertIn("NOT CHECKED: errors and faults", md)
+        self.assertIn("NOT CHECKED: package installs", md)
+        self.assertIn("NOT CHECKED: crashes (.ips) (broken.ips:", md)
+        self.assertIn("Example EXC_BAD_ACCESS", md)
+        self.assertEqual((self.out / "Example.ips").read_bytes(), content)
 
 
 class AccessibilityTree(unittest.TestCase):

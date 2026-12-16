@@ -233,13 +233,15 @@ def format_changes(ch: FileChanges, limit: int = 200) -> str:
     return "\n".join(lines)
 
 
-def guest_problems(run) -> dict[str, str]:
+def guest_problems(run, out_dir: Path | None = None) -> dict[str, str]:
     from .clock import guest_since, zone
 
     spec = load_image(run.image)
-    if spec.family == "macos":
-        raise DeskError("desk does not read the logs of macOS guests yet")
     since = guest_since(run)
+    if spec.family == "macos":
+        from . import macos_logs
+
+        return macos_logs.sections(run, spec, since, out_dir)
     if spec.family == "windows":
         r = guest.ssh_run(run.ssh_port, spec.root_user, spec.cmd(WINDOWS_SCRIPT.replace("@S@", str(int(since)))),
                           capture=True, timeout=180)
@@ -398,7 +400,7 @@ def collect(run, diff: bool = False) -> Path:
     live = run.live_domain() is not None
     if live:
         try:
-            problems = guest_problems(run)
+            problems = guest_problems(run, out)
         except (DeskError, subprocess.TimeoutExpired) as e:
             problems = {"error": str(e)}
             print(f"[desk] warning: the report has no guest logs: {e}", file=sys.stderr)
@@ -470,6 +472,10 @@ def collect(run, diff: bool = False) -> Path:
     elif "error" in problems:
         # Not "0 failed units": nothing was looked at.
         md.append(f"- NOT CHECKED: the guest's logs could not be collected ({problems['error']})")
+    elif family == "macos":
+        from . import macos_logs
+
+        md.extend(macos_logs.summary(problems))
     else:
         failed = problems.get("failed", "")
         openwrt = family == "openwrt"

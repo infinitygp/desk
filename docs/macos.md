@@ -11,6 +11,7 @@ to test on macOS is in [skill/macos.md](../skill/macos.md); this file holds the 
 - [Starting](#starting)
 - [Commands](#commands)
 - [The accessibility tree](#the-accessibility-tree)
+- [The report](#the-report)
 - [What macOS guests do not have](#what-macos-guests-do-not-have)
 
 ## The host
@@ -285,6 +286,54 @@ of the menu bar, and the text of containers (`text` in listings). An element tha
 covers is not moved to the top or bottom edge of its view, as on Linux: AX has no action for it.
 `desk action` names AX's actions as they are (`AXPress`, `AXShowMenu`).
 
+## The report
+
+`desk report` and `desk down` count from when `desk up` handed the guest over, after provisioning
+and settling, as on other cold boots. A reboot during the run does not reset that time. Over SSH
+as root, with the Command Line Tools' Python, desk reads:
+
+- **Crashes.** New `.ips` files directly in `/Library/Logs/DiagnosticReports` and in the logged-in
+  user's `~/Library/Logs/DiagnosticReports` (not root's home). Both were readable without Full Disk
+  Access. The files go beside `report.md`; the count and list are for process crashes (JSON header
+  `bug_type` 309) whose `captureTime` is in the run. The second JSON object names the process and
+  the exception. Other diagnostics are not crashes. On macOS 26.7.3 with VMware SVGA, a clean boot
+  left **no recurring `.ips` crashes**. The `.diag` and `.shutdownStall` files already on the disk
+  came from installation. No crash is filtered by name.
+- **Errors and faults.** `log show --start @SECONDS` from the unified log, one entry per line in
+  `journal.txt` when there are any. There is no warning level. The guest checks the final count of
+  `--style ndjson` before desk accepts the result. It sends just the time, level, process, PID and
+  message: a minute of the raw JSON took 8 MiB even without a test running.
+- **Package installs.** `pkgutil --regexp --pkg-info '.*'` reports the latest install time of each
+  receipt still present. This misses removals, forgotten receipts and apps copied into place.
+
+`launchctl list` does not give a list of failed jobs. On the clean guest eight system jobs and
+one user job had nonzero last statuses, including `bluetoothd` and `BlueTool` with live PIDs.
+There is no time for the exit either. The report therefore has no failed-services count.
+
+### Noise and limits
+
+The clean guest logged hundreds of errors and faults in the first minute after it was ready.
+`desk/guest_macos_logs.py` filters these recurring sources **by system executable path**, so a
+test binary of the same name still counts:
+
+- the VM has no Bluetooth or Wi-Fi radio and no iCloud account: skip `BlueTool`, `bluetoothd`,
+  `WirelessRadioManagerd`, `audioaccessoryd`, `WiFiAgent`, `searchpartyuseragent`,
+  `findmylocateagent`, `cloudd` and `privatecloudcomputed`;
+- for shared services skip only the repeated messages about memory limit conversion
+  (`runningboardd`), SQLite file protection on this volume (`dasd`), unexpected Mach time
+  (`timed`), failed push preference writes (`cfprefsd`, `apsd`), and the thousands of
+  `Unhandled type` and missing cloud documents root messages from `XProtectRemediator*`.
+
+The rest includes background activity too. Look for the application's PID before attributing an
+error to it. For a service the filter skips, ask `log show` directly.
+
+`ReportCrash` finished writing about 1.6 s after a test program called `abort()`. Desk allows at
+least 3 s from the start of collection before scanning the directories, reading the log and
+receipts meanwhile. A later report can still be missed. The guest stops `log show` after 90 s,
+and each of the other reads after 30 s. An unreadable or incomplete source says `NOT CHECKED`
+with the reason; readable crash reports are still listed when another file cannot be read or the
+files exceed 64 MiB in total.
+
 ## What macOS guests do not have
 
 Each of these ends with exit 2 and what to do instead:
@@ -298,6 +347,3 @@ Each of these ends with exit 2 and what to do instead:
 | `desk usb`, `desk up --usb/--usbvfiod` | desk hands no USB devices to macOS |
 | `desk disk add` | with Metal nothing is plugged into the root bus while the guest runs; with SVGA libvirt plugs a virtio disk into a free root port, and macOS does not see it |
 | `desk offline` | desk has no firewall rules for macOS |
-
-The report of a macOS run says NOT CHECKED where other guests list failed units and log errors:
-desk does not read macOS's logs yet.
