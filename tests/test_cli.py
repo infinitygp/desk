@@ -193,7 +193,7 @@ class Down(unittest.TestCase):
             run = mock.Mock(id="gone", dir=run_dir, image="fedora-44-gnome", created=time.time() - 60, ready=0.0, usbvfiod={},
                              vnc_dir="")
             run.live_domain.return_value = None  # QEMU ended under it
-            args = SimpleNamespace(id=None, run=None, all=False, keep=False, diff=False, no_report=False)
+            args = SimpleNamespace(id=None, run=None, all=False, keep=False, diff=False, no_report=False, recovered=False)
             with mock.patch.object(evidence, "REPORTS", Path(tmp) / "reports"), \
                     mock.patch("desk.cli.runs.resolve", return_value=run), mock.patch("sys.stdout"):
                 cli.cmd_down(args)
@@ -217,7 +217,7 @@ class Observer(unittest.TestCase):
         self.domains = {}
         for target, value in (("desk.runs.RUNS", self.home / "runs"), ("desk.runs.HOME", self.home),
                               ("desk.evidence.REPORTS", self.home / "reports"),
-                              ("desk.runs.conn", lambda: mock.Mock(listAllDomains=lambda flags: [])),
+                              ("desk.runs.conn", lambda: mock.Mock(listAllDomains=lambda flags: self.domains.values())),
                               ("desk.runs.lookup", self.domains.get)):
             patch = mock.patch(target, value)
             patch.start()
@@ -256,7 +256,7 @@ class Observer(unittest.TestCase):
         with mock.patch("desk.runs.holder_alive", return_value=False):
             a, b = self.ls()
         self.assertEqual(a, {"id": "a", "created": active.created, "image": "fedora-44-gnome",
-                             "state": "running", "usbvfiod_ended": False,
+                             "state": "running", "usbvfiod_ended": False, "needs_recovery": False,
                              "idle_seconds": 0, "label": "claude @ work", "owner": "session-1", "agent_alive": False,
                              "monitors": 1, "screens": [[1024, 768]], "dir": str(self.home / "runs" / "a")})
         # Its domain gone: listed, not looked at.
@@ -269,6 +269,32 @@ class Observer(unittest.TestCase):
 
         self.make_run("a")
         self.assertIsNone(self.ls(sizes=libvirt.libvirtError("Domain not found"))[0]["screens"])
+
+    def test_only_a_named_stopped_unused_recovery_can_be_deleted(self):
+        run = self.make_run("held")
+        (run.dir / ".observation-recovery").touch()
+        self.make_run("plain", running=False)
+        for args in (["--all"], [], ["held"], ["plain"], ["held", "--keep"]):
+            with (
+                self.subTest(args=args),
+                self.assertRaisesRegex(config.DeskError, "recovered"),
+            ):
+                cli.cmd_down(cli.build_parser().parse_args(["down", "--recovered", *args]))
+        self.assertTrue(run.dir.exists())
+        self.assertFalse(self.ls()[0]["needs_recovery"])
+        self.domains.clear()
+        self.assertTrue(self.ls()[0]["needs_recovery"])
+        args = cli.build_parser().parse_args(["down", "held", "--recovered"])
+        with run.exclusive() as free, self.assertRaisesRegex(config.DeskError, "in use"):
+            self.assertTrue(free)
+            cli.cmd_down(args)
+        with mock.patch("desk.runs.conn", side_effect=config.DeskError("no connection")), \
+                self.assertRaisesRegex(config.DeskError, "no connection"):
+            cli.cmd_down(args)
+        self.assertTrue(run.dir.exists())
+        with mock.patch("sys.stdout"):
+            cli.cmd_down(args)
+        self.assertEqual([r["id"] for r in self.ls()], ["plain"])
 
     def test_peeking_is_no_activity(self):
         import json

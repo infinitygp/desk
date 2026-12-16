@@ -301,6 +301,13 @@ def cmd_up(args) -> None:
 def cmd_down(args) -> None:
     if args.id and args.run and args.id != args.run:
         raise DeskError(f"two different runs given: -r {args.run} and {args.id}")
+    if args.recovered:
+        if not (args.id or args.run) or args.all or args.keep or args.diff or args.no_report:
+            raise DeskError("use desk down ID --recovered alone after recovering the run's files")
+        run = runs.resolve(args.id or args.run, activity=False)
+        evidence.recovered(run)
+        print(f"deleted {run.dir} after recovery")
+        return
     targets = runs.all_runs() if args.all else [runs.resolve(args.id or args.run)]
     for run in targets:
         _down(run, keep=args.keep, diff=args.diff, report=not args.no_report)
@@ -405,22 +412,24 @@ def cmd_diff(args) -> None:
 
 
 def cmd_ls(args) -> None:
-    from . import usbvfiod
+    from . import observe, usbvfiod
 
     listed = []
     for r in runs.all_runs():
         dom = r.live_domain()
         state = "running" if dom is not None else "stopped"
+        recovery = dom is None and observe.needs_recovery(r)
         ended = bool(r.usbvfiod) and not usbvfiod.alive(r)
         if args.json:
             listed.append({"id": r.id, "image": r.image, "created": r.created, "state": state, "usbvfiod_ended": ended,
-                           "idle_seconds": round(r.idle()), "label": r.label or None, "owner": r.owner,
+                           "needs_recovery": recovery, "idle_seconds": round(r.idle()),
+                           "label": r.label or None, "owner": r.owner,
                            "agent_alive": runs.holder_alive(r) if r.holder else None,
                            "monitors": r.displays, "screens": _screens(dom), "dir": str(r.dir)})
             continue
         held = (r.label or "-") + ("" if not r.holder or runs.holder_alive(r) else " (agent gone)")
         print(f"{r.id}\t{r.image}\t{state}{', usbvfiod ended' if ended else ''}\tidle {r.idle() / 60:.0f} min\t"
-              f"{held}\tssh:{r.ssh_port}\t{r.dir}")
+              f"{held}\tssh:{r.ssh_port}\t{r.dir}" + (f"\t{evidence.recovery_hint(r)}" if recovery else ""))
     if args.json:
         print(json.dumps(listed, indent=2))
 
@@ -1093,8 +1102,13 @@ def cmd_observe(args) -> None:
         print("nothing to stop")
         return
     failed = []
-    for ref, done in zip(sessions, observe.stop_many(run, sessions, force=args.force, keep_guest=args.keep_guest,
-                                                     reason="desk observe stop")):
+    try:
+        results = observe.stop_many(run, sessions, force=args.force, keep_guest=args.keep_guest,
+                                    reason="desk observe stop")
+    except observe.CollectionInterrupted:
+        evidence.interrupted(run)
+        raise
+    for ref, done in zip(sessions, results):
         if isinstance(done, BaseException):
             if len(sessions) == 1:
                 raise done
@@ -1426,6 +1440,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--keep", action="store_true", help="keep the run directory (disk, shots, logs)")
     p.add_argument("--diff", action="store_true", help="add the files the run changed to the report (~30 s)")
     p.add_argument("--no-report", action="store_true", help="skip the evidence report")
+    p.add_argument("--recovered", action="store_true",
+                   help="delete one stopped run after recovering its incomplete observations")
     p.set_defaults(func=cmd_down)
 
     p = sub.add_parser("report", help="write the evidence report now (timeline, guest problems)")

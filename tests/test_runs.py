@@ -172,6 +172,85 @@ class Gc(unittest.TestCase):
             self.assertEqual(runs.gc_idle(verbose=False), [])
         self.assertTrue((old.dir / "run.json").exists())
 
+    def test_legacy_recovery_keeps_matching_files_and_reports_despite_a_stale_timeline(self):
+        from hashlib import sha256
+
+        from desk.observe.session import Session, Store
+
+        run = self.run_idle_for("old", 3)
+        store = Store(run)
+        for sid in ("s1", "s2"):
+            session = Session(sid, "procmon", run.id, run.created, state="stopped", complete=sid == "s1")
+            if not session.complete:
+                session.error = "collecting stopped: KeyboardInterrupt"
+            store.files(sid).mkdir(parents=True)
+            for name in ("capture.pml", "capture.csv"):
+                path = store.files(sid) / name
+                path.write_bytes(f"{sid}-{name}".encode())
+                digest = sha256(path.read_bytes()).hexdigest()
+                session.artifacts.append(dict(name=name, path=str(path), sha256=digest, guest_sha256=digest,
+                                              transferred=True, verified=True))
+            store.save(session)
+        reports = [evidence.collect(run), evidence.collect(run)]
+        for report in reports:
+            os.utime(report, (time.time() - 15 * 86400,) * 2)
+        run.log_event(gc="desk gc takes the run down")
+        timeline = (run.dir / "log.jsonl").read_bytes()
+        for _ in range(3):
+            self.assertEqual(runs.gc_idle(verbose=False), [])
+        self.assertEqual((run.dir / "log.jsonl").read_bytes(), timeline)
+        self.assertCountEqual(evidence.REPORTS.iterdir(), reports)
+        self.assertFalse(store.load("s2").complete)
+        for s in store.all():
+            for a in s.artifacts:
+                for root in [run.dir, *reports]:
+                    path = root / "observe" / s.id / a["name"]
+                    self.assertEqual(sha256(path.read_bytes()).hexdigest(), a["guest_sha256"])
+        with self.assertRaisesRegex(DeskError, "down old --recovered"):
+            evidence.finish(run, report=False)
+        evidence.recovered(run)
+        self.assertEqual(runs.all_runs(), [])
+        self.assertCountEqual(evidence.REPORTS.iterdir(), reports)
+
+    def test_two_collectors_only_log_and_report_an_incomplete_run_once(self):
+        run = self.run_idle_for("old", 3)
+        live = mock.Mock()
+        live.XMLDesc.return_value = str(run.dir / "disk.qcow2")
+        live.destroy.side_effect = lambda: setattr(live.isActive, "return_value", False)
+
+        def while_locked(*args):
+            self.assertEqual(runs.gc_idle(verbose=False), [])
+            return ["observation interrupted"]
+
+        with (
+            mock.patch("desk.runs.lookup", return_value=live),
+            mock.patch("sys.stderr"),
+            mock.patch("desk.evidence.guest_problems", return_value={}),
+            mock.patch("desk.observe.collect_all", side_effect=while_locked),
+        ):
+            runs.gc_idle(verbose=False)
+            runs.gc_idle(verbose=False)
+        live.destroy.assert_called_once()
+        self.assertEqual(
+            sum("gc" in json.loads(line) for line in (run.dir / "log.jsonl").read_text().splitlines()),
+            1,
+        )
+        self.assertEqual(list(evidence.REPORTS.iterdir()), [evidence.REPORTS / run.id])
+
+    def test_unreadable_session_or_orphaned_files_cannot_be_collected_as_an_empty_run(self):
+        run = self.run_idle_for("old", 3)
+        sessions = run.dir / "observe" / "sessions"
+        sessions.mkdir(parents=True)
+        damaged = sessions / "s1.json"
+        damaged.write_text("{")
+        self.assertEqual(runs.gc_idle(verbose=False), [])
+        damaged.unlink()
+        (sessions.parent / "s1").mkdir()
+        with run.edit() as old:
+            old.last_used = 0
+        self.assertEqual(runs.gc_idle(verbose=False), [])
+        self.assertEqual(runs.load(run.id).last_used, 0)
+
     def test_a_report_that_cannot_be_written_leaves_the_files_it_would_be_made_of(self):
         old = self.run_idle_for("old", 3)
         with mock.patch("desk.evidence.collect", side_effect=KeyError("name")), mock.patch("sys.stderr"):

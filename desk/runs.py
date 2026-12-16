@@ -195,22 +195,42 @@ class Run:
     def hold(self) -> None:
         """Mark the run as in use for the lifetime of this process (and of an exec'd ssh)."""
         fd = os.open(self.dir / ".inuse", os.O_RDWR | os.O_CREAT, 0o644)
-        fcntl.flock(fd, fcntl.LOCK_SH)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            raise Busy(f"run {self.id} is being cleaned up; check desk ls") from None
         os.set_inheritable(fd, True)
         _held.append(fd)
 
-    def in_use(self) -> bool:
+    @contextmanager
+    def exclusive(self):
+        """Keep new users out until a recovered run has been removed."""
         try:
             fd = os.open(self.dir / ".inuse", os.O_RDWR | os.O_CREAT, 0o644)
         except FileNotFoundError:
-            return False
+            yield False
+            return
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return False
-        except BlockingIOError:
-            return True
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+            else:
+                yield True
         finally:
             os.close(fd)
+
+    def in_use(self) -> bool:
+        with self.exclusive() as free:
+            return not free
+
+    def require_stopped(self) -> None:
+        # live_domain treats a libvirt error as a vanished guest. Before deleting recovery
+        # files we need positive confirmation, including when a warm domain name was reused.
+        for dom in conn().listAllDomains(libvirt.VIR_CONNECT_LIST_DOMAINS_ACTIVE):
+            if str(self.dir / "disk.qcow2") in dom.XMLDesc(0):
+                raise DeskError(f"--recovered requires a stopped run; {self.id} is running")
 
     def log_event(self, **event) -> None:
         """Timeline for the report: commands, their exit codes and screenshots."""
@@ -284,8 +304,8 @@ def all_runs() -> list[Run]:
     for p in RUNS.iterdir():
         try:
             found.append(load(p.name))
-        except (DeskError, ValueError, TypeError):
-            continue  # half-created or foreign directory
+        except (DeskError, FileNotFoundError, ValueError, TypeError):
+            continue  # half-created, foreign, or taken down since the listing
     return sorted(found, key=lambda r: r.created)
 
 
@@ -308,8 +328,8 @@ def resolve(run_id: str | None, activity: bool = True) -> Run:
                             + ", ".join(r.id for r in active))
         run = active[0]
     if activity:
-        run.touch()
         run.hold()
+        run.touch()
         run.log_event(argv=logged_argv(sys.argv[1:]))
     return run
 
@@ -491,12 +511,18 @@ def gc_idle(verbose: bool = True) -> list[str]:
     reports. Without the state
     lock: reading a guest's logs and encoding a video take their time, and nobody should wait for
     that (evidence.finish takes the lock for the moment the domain is destroyed)."""
-    from . import evidence
+    from . import evidence, observe
 
-    evidence.prune_reports(verbose)
+    candidates = all_runs()
+    protected = {r.id for r in candidates if observe.needs_recovery(r)}
+    evidence.prune_reports(verbose, protected=protected)
     ttl, removed = idle_ttl(), []
-    for run in all_runs():
+    for run in candidates:
         live = run.live_domain() is not None
+        if not live and run.id in protected:
+            # Leave even a legacy run without an idle clock untouched. A concurrent teardown
+            # can put another run into recovery after this scan; finish rechecks under lock.
+            continue
         if run.in_use() or not run.last_used:
             # A command is still working with it (long exec, interactive ssh), or it predates
             # activity tracking; start its idle clock now.
@@ -511,20 +537,13 @@ def gc_idle(verbose: bool = True) -> list[str]:
         def still_idle(run=run, seen=seen) -> bool:
             # Its owner may have come back while the report was written.
             try:
-                return not run.in_use() and load(run.id).last_used == seen
-            except DeskError:
+                current = load(run.id)
+                return current.created == run.created and current.last_used == seen and not run.in_use()
+            except (DeskError, FileNotFoundError):
                 return False  # gone: somebody else took it down
 
-        # Before its own line: a report written after the run's last command stays as it is.
-        reported = evidence.reported(run)
         try:
-            # Whoever left it may still want what it showed: the report keeps the screenshots,
-            # the timeline and, while the guest runs, its logs.
-            run.log_event(gc=f"desk gc takes the run down ({what})")
-        except OSError:
-            pass  # a full disk is when this must go on
-        try:
-            report, _ = evidence.finish(run, stopped=not reported, unless=lambda: not still_idle())
+            report, _ = evidence.finish(run, gc=what, unless=lambda: not still_idle())
         except DeskError:
             continue  # another command is taking it down already
         if run.dir.exists():

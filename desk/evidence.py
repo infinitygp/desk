@@ -604,26 +604,83 @@ def _teardown(run):
         os.close(fd)
 
 
+def recovery_hint(run) -> str:
+    return (
+        f"run {run.id}: incomplete observation; recover files from {run.dir}/observe and disk.qcow2, "
+        f"then delete the run with desk down {run.id} --recovered"
+    )
+
+
+def _mark_recovery(run) -> None:
+    try:
+        (run.dir / ".observation-recovery").touch()
+    except OSError as e:
+        print(
+            f"[desk] warning: cannot mark run {run.id} for recovery: {e}",
+            file=sys.stderr,
+        )
+
+
+def interrupted(run) -> None:
+    """Ctrl-C during the copy in an explicit `observe stop`, outside finish()."""
+    from . import runs
+
+    with _teardown(run), runs.state_lock():
+        _mark_recovery(run)
+        runs.down(run, keep=True)
+    print(f"[desk] {recovery_hint(run)}", file=sys.stderr)
+
+
+def recovered(run) -> None:
+    """Delete only the named, stopped run the caller has recovered."""
+    from . import observe, runs
+
+    with _teardown(run), run.exclusive() as free:
+        if not free or runs.load(run.id).created != run.created:
+            raise DeskError(f"run {run.id} changed or is in use; check desk ls")
+        if not observe.needs_recovery(run):
+            raise DeskError("--recovered requires a stopped run with an incomplete observation (desk ls)")
+        with runs.state_lock():
+            run.require_stopped()
+            runs.down(run)
+            if run.dir.exists():
+                raise DeskError(f"could not remove {run.dir}; check its permissions")
+
+
 def finish(run, keep: bool = False, diff: bool = False, report: bool = True,
-           running: bool = False, stopped: bool = False, unless=None) -> tuple[Path | None, list[Path]]:
+           running: bool = False, stopped: bool = False, unless=None, gc: str = "") -> tuple[Path | None, list[Path]]:
     """Stop recording, write the report, keep the videos with it and destroy the run (unless
     `running`: a scenario run kept for testing by hand). `stopped`: report on a run whose VM is
     gone too, from what its directory holds. `unless`: asked just before the run is destroyed;
     true leaves it as it is (gc, when its owner came back meanwhile). Observation failure raises
     DeskError only after teardown; the stopped run's disk/files are retained for recovery."""
-    from . import record, runs
+    from . import observe, record, runs
 
     with _teardown(run):
+        if unless and unless():
+            return None, []
+        if not running and run.live_domain() is None and observe.needs_recovery(run):
+            if gc:
+                return None, []
+            raise DeskError(recovery_hint(run))
+        if gc:
+            # Only the winner appends, and its own line cannot make an earlier report stale.
+            stopped = not reported(run)
+            try:
+                run.log_event(gc=f"desk gc takes the run down ({gc})")
+            except OSError:
+                pass  # a full disk is when this must go on
         observation_errors = []
         unreported = False
         out, videos = None, []
         try:
             if not running:
                 # Collection can fail even while persisting its own failure (e.g. ENOSPC).
-                from . import observe
-
                 try:
                     observation_errors = observe.collect_all(run, "the run goes down")
+                except KeyboardInterrupt:
+                    observation_errors = ["observation collection interrupted"]
+                    raise
                 except Exception as e:  # noqa: BLE001 - teardown must still stop the VM
                     observation_errors = [f"observation sessions not collected: {type(e).__name__}: {e}"]
                 for warning in observation_errors:
@@ -652,19 +709,25 @@ def finish(run, keep: bool = False, diff: bool = False, report: bool = True,
                 # Stop owned resources, but never delete the only recoverable guest evidence.
                 with runs.state_lock():
                     if not (unless and unless()):
+                        if observation_errors:
+                            _mark_recovery(run)
                         runs.down(run, keep=keep or unreported or bool(observation_errors))
+                        if observation_errors and (gc or unreported):
+                            print(f"[desk] {recovery_hint(run)}", file=sys.stderr)
         if observation_errors:
-            raise DeskError(f"observation collection failed: {'; '.join(observation_errors)}; "
-                            f"the run's files stay in {run.dir}; recover them before removing the run")
+            raise DeskError(f"observation collection failed: {'; '.join(observation_errors)}; {recovery_hint(run)}")
     return out, videos
 
 
-def prune_reports(verbose: bool = True) -> None:
+def prune_reports(verbose: bool = True, protected: set[str] | None = None) -> None:
     if not REPORTS.exists():
         return
     cutoff = time.time() - REPORT_RETENTION_DAYS * 86400
     old = []
     for d in REPORTS.iterdir():
+        name, _, suffix = d.name.rpartition("-")
+        if protected and (d.name in protected or suffix.isdigit() and name in protected):
+            continue
         try:
             if d.is_dir() and d.stat().st_mtime < cutoff:
                 old.append(d)

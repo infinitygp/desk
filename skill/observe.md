@@ -66,7 +66,7 @@ desk down                                  # the report has an Observation secti
   This includes automatic collection at scenario end: a missing, corrupt or uncollected capture
   cannot turn into `scenario passed`. Without `--keep`, desk still stops the VM but retains its
   run directory and disk when evidence collection fails, including a failed explicit stop.
-  The error names that directory; recover its guest files before removing it. `--keep` retains
+  The error names that directory; [recover its files](#recovery) before removing it. `--keep` retains
   the manual workflow: open captures and the VM stay running until explicitly stopped.
   A refused start whose cleanup succeeded does not poison a later `desk down`; if start cleanup
   fails, its session stays interrupted and can be retried with `desk observe stop SESSION`.
@@ -100,3 +100,14 @@ observe_stop = "app"       # or true: every open session; the run's end stops th
 
 `observe_start = "LABEL"` starts a `start = "step"` session. `desk scenario check` checks the
 providers and their options without a guest.
+
+## Recovery
+
+Ctrl-C during collection in `desk observe stop` or `desk down` stops the VM and keeps the
+run (exit 130). Look for `needs_recovery: true` in `desk ls --json`. Save `observe/` from
+the listed directory, including `sessions/*.json` and partial files that may be missing
+from the report. Compare SHA-256 with `guest_sha256`; matching files alone do not make a
+session complete. Recover missing files from the stopped guest's `disk.qcow2` read-only
+before releasing the run: the overlay needs its backing images. Once recovery is confirmed,
+`desk down ID --recovered` deletes that run's directory and disk. Save the report separately
+if needed: after release `desk gc` can remove reports older than 14 days.

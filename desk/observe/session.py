@@ -139,17 +139,32 @@ class Store:
         known = {x.name for x in fields(Session)}
         return Session(**{k: v for k, v in data.items() if k in known})
 
-    def all(self) -> list[Session]:
-        d = self.dir / "sessions"
-        if not d.is_dir():
+    def all(self, errors: list[str] | None = None) -> list[Session]:
+        """Teardown needs both the readable sessions to collect and any reason to keep the disk."""
+        try:
+            entries = list(self.dir.iterdir())
+        except FileNotFoundError:
             return []
-        out = []
-        for f in d.glob("*.json"):
-            try:
-                out.append(self.load(f.stem))
-            except DeskError:
-                continue
-        return sorted(out, key=lambda s: (s.created, s.id))
+        sessions = []
+        if self.dir / "sessions" in entries:
+            for f in (self.dir / "sessions").iterdir():
+                if f.suffix != ".json":
+                    continue
+                try:
+                    s = self.load(f.stem)
+                    if (s.id != f.stem or s.run != self.run.id or s.state not in STATES
+                            or not isinstance(s.created, (float, int)) or not isinstance(s.stats, dict)):
+                        raise DeskError("invalid session fields")
+                    sessions.append(s)
+                except (DeskError, OSError, TypeError, ValueError, AttributeError) as e:
+                    if errors is not None:
+                        errors.append(f"cannot read observation {f}: {e}")
+        if errors is not None:
+            known = {s.id for s in sessions}
+            for path in entries:
+                if re.fullmatch(r"s\d+", path.name) and path.name not in known:
+                    errors.append(f"no observation session for {path}")
+        return sorted(sessions, key=lambda s: (s.created, s.id))
 
     def find(self, ref: str | None) -> Session:
         """By id or label; without one, the only session that is not finished."""

@@ -322,6 +322,32 @@ class Teardown(unittest.TestCase):
         down.assert_called_once_with(run, keep=False)
         self.assertTrue(Store(run).find("s1").complete)
 
+    def test_interrupted_transfer_stops_the_vm_and_keeps_the_partial_file(self):
+        run = FakeRun(tmpdir(self))
+        guest = guest_with_procmon()
+        host = FakeHost(run)
+        observe.start(run, "procmon", options={"exe": PROCMON}, guest=guest, host=host)
+
+        def partial(remote, local, timeout):
+            local.write_bytes(b"partial")
+            raise KeyboardInterrupt
+
+        with (
+            mock.patch("desk.observe.guest_for", return_value=guest),
+            mock.patch.object(guest, "pull", partial),
+            mock.patch("desk.runs.state_lock", return_value=nullcontext()),
+            mock.patch("desk.runs.down") as down,
+            mock.patch("sys.stderr", new_callable=io.StringIO) as err,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            evidence.finish(run)
+        down.assert_called_once_with(run, keep=True)
+        self.assertIn(f"desk down {run.id} --recovered", err.getvalue())
+        session = Store(run).load("s1")
+        self.assertIs(session.complete, False)
+        self.assertIn("KeyboardInterrupt", session.error)
+        self.assertEqual((Store(run).files("s1") / "procmon.pml").read_bytes(), b"partial")
+
     def test_cleaned_preflight_refusal_does_not_poison_normal_teardown(self):
         run = FakeRun(tmpdir(self))
         guest = guest_with_procmon()

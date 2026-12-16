@@ -85,6 +85,29 @@ Stopping several sessions (`stop --all`, `observe_stop = true`, `desk down`) goe
 A capture that does not stop keeps its state and gets a watchdog for the time it has left, to be
 stopped again; the others are collected.
 
+## Recovering an incomplete observation
+
+Ctrl-C during collection in `desk observe stop` or `desk down` stops the VM (exit 130).
+When collection fails at teardown, desk stops it too (exit 2 for `desk down`). `desk ls`
+names the stopped run and its directory. A matching SHA-256 proves a file arrived intact,
+not that the session finished: an interruption can come after the last byte.
+
+1. Copy `runs/ID/observe/` outside desk's home, including `sessions/*.json` and each `sN/`
+   directory. Check the files against `guest_sha256` where recorded. A partial file may not
+   appear in the report. Keep the report and `log.jsonl` for context.
+2. Recover missing guest files from `disk.qcow2` read-only, using `guest_dir` in the session.
+   The disk is an overlay: copying it alone does not save its backing images. If you need
+   the whole disk, make a standalone copy before releasing the run.
+3. Only after checking the saved material, `desk down ID --recovered` deletes that run's
+   directory, including the disk and snapshots. It requires one named, stopped run awaiting
+   recovery, not in use. It neither certifies the capture nor rewrites the report. Reports
+   are again subject to the usual 14-day limit.
+
+`desk gc` and the cleanup started by `desk up` leave that run, its timeline and reports
+alone. Under the run's teardown lock, desk checks for `.observation-recovery` or unresolved
+sessions before logging or reporting. This also covers old runs with no marker, even if a
+previous cleanup left a newer timeline than the report.
+
 ## When a capture counts
 
 A capture counts as made only by its file:

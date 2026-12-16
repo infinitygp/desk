@@ -495,6 +495,10 @@ def stop(run, ref: str | None = None, force: bool = False, keep_guest: bool = Fa
     return done
 
 
+class CollectionInterrupted(KeyboardInterrupt):
+    """The captures have already stopped; a transfer may have left only part of a file."""
+
+
 def stop_many(run, refs: list[str | None], force: bool = False, keep_guest: bool = False, reason: str = "",
               host: Host | None = None, guest: Guest | None = None) -> list:
     """Several sessions in two passes: every capture is stopped first, and only then is any of
@@ -524,6 +528,8 @@ def stop_many(run, refs: list[str | None], force: bool = False, keep_guest: bool
         for i, s, before, gone in ended:
             try:
                 results[i] = (s, _finish(run, store, guest, host, s, before, gone, live, keep_guest))
+            except KeyboardInterrupt as e:
+                raise CollectionInterrupted from e
             except Exception as e:  # noqa: BLE001 - nor keep the others from being collected
                 results[i] = e if isinstance(e, DeskError) else ObserveError(f"collecting observation {s.id}: {e}")
     return [results[i] for i in range(len(refs))]
@@ -603,7 +609,7 @@ def _finish(run, store: Store, guest: Guest, host: Host, s: Session, before: str
             elif s.artifacts:
                 s.notes.append(f"the guest keeps {s.guest_dir}")
     except BaseException as e:
-        problems.append(f"collecting stopped: {e or type(e).__name__}")
+        problems.append(f"collecting stopped: {str(e) or type(e).__name__}")
         raise
     finally:
         s.state, s.pid, s.stopped = "stopped", 0, time.time()
@@ -703,17 +709,32 @@ def _collect(guest: Guest, store: Store, s: Session, p: Provider, arts: list[Art
     return problems
 
 
+def _finished(s: Session) -> bool:
+    return (s.state == "stopped" and s.complete is True or
+            s.state == "failed" and s.stats.get("failed_start_cleaned") is True)
+
+
+def needs_recovery(run) -> bool:
+    """On a stopped VM even an open session can only be recovered offline. Older runs have
+    no marker, and a full disk may have prevented writing one."""
+    try:
+        if (run.dir / ".observation-recovery").exists():
+            return True
+        errors: list[str] = []
+        sessions = Store(run).all(errors)
+        return bool(errors) or any(not _finished(s) for s in sessions)
+    except OSError:
+        return True
+
+
 def collect_all(run, reason: str, guest: Guest | None = None, host: Host | None = None) -> list[str]:
     """Stop and collect sessions before teardown. Return every integrity/storage failure so the
     caller can stop the VM, retain its disk and report a desk failure rather than product success."""
     try:
-        store = Store(run)
-        if not (store.dir / "sessions").is_dir():
-            return []
-        sessions = store.all()
-        warnings = [f"observation {s.name()} ({s.provider}): {s.error or 'not complete'}"
-                    for s in sessions if not s.complete and (s.state == "stopped" or
-                        s.state == "failed" and not s.stats.get("failed_start_cleaned"))]
+        warnings: list[str] = []
+        sessions = Store(run).all(warnings)
+        warnings.extend(f"observation {s.name()} ({s.provider}): {s.error or 'not complete'}"
+                        for s in sessions if s.state in ("stopped", "failed") and not _finished(s))
         open_ = [s for s in sessions if s.state in COLLECTABLE or s.state in ("starting", "stopping")]
         if not open_:
             return warnings

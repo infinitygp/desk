@@ -172,6 +172,10 @@ for a warning. On macOS the report lists `.ips` crashes, unified log errors and 
 installs instead (see [macos.md](macos.md)). `NOT CHECKED` means desk could not complete a check:
 say which evidence was missing and why.
 
+If `desk ls` says **incomplete observation** (`needs_recovery` in JSON), the VM is stopped.
+The run and its reports stay through `desk gc` and `desk up`. [Recover the files](observe.md#recovery)
+before using `desk down ID --recovered` to delete the run.
+
 Record a video (`desk up --record`, or `desk record start` before the interesting part) when the
 user will want to see the flow itself: a walkthrough of a feature, an installer, a bug that needs
 several steps or depends on timing. `desk down` stops it and puts `video-N.webm` next to the report,

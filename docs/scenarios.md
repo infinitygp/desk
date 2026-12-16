@@ -171,6 +171,8 @@ One command at a time takes a run down; a second `desk down` of it is refused.
 
 `desk gc` removes reports older than 14 days and takes down runs idle for `DESK_TTL` seconds
 (2 hours), writing their report first unless the owner comes back meanwhile.
+It keeps stopped runs with [incomplete observations](observation.md#recovering-an-incomplete-observation)
+and their reports until recovery is acknowledged.
 
 Every `desk up` starts the same in the background (`logs/gc-idle.log`). It does it itself only
 while it waits for memory, or when an idle run of its image may hold the warm state it restores:

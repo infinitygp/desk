@@ -156,6 +156,7 @@ Programs that show runs (a dashboard, a session viewer) have these commands:
 | `id`, `image` | the run and the image it started from |
 | `created` | when the run was created, in Unix seconds; distinguishes runs that reuse the same `id` |
 | `state` | `running`, or `stopped` when its domain is gone (QEMU ended, destroyed outside desk); also for the moment `desk up` starts it, so `stopped` alone is no reason to clean up |
+| `needs_recovery` | `true` for a stopped run held for [observation recovery](observation.md#recovering-an-incomplete-observation) |
 | `usbvfiod_ended` | the run's usbvfiod has ended (`desk up --usbvfiod`); `false` without one |
 | `idle_seconds` | since the last command that used the run |
 | `label` | who holds it, as `desk ls` shows it (scenario, `--label` / `$DESK_LABEL`, agent @ directory); `null`: none |
