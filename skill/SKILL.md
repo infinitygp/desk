@@ -98,6 +98,58 @@ Action commands (`click`, `type`, `key`, `scroll`, `action`, ...) accept `--shot
 once the screen settles. With one argument, `desk exec -- 'a && b | grep x'` goes through the
 guest shell; `--root` and `--gui` apply to the whole snippet.
 
+## Two runs at once
+
+Give each VM a fresh id and keep it with the job that started it. For example, in one Bash
+script with `jq`, the environment variable `AGENT_SESSION` identifies your session
+(`owner` in `desk ls --json`):
+
+```bash
+set -eo pipefail
+: "${AGENT_SESSION:?need a session id}"
+a=$(cat /proc/sys/kernel/random/uuid)
+b=$(cat /proc/sys/kernel/random/uuid)
+desk up fedora-44-gnome --name "$a"
+desk up arch-gnome --name "$b"
+desk -r "$a" shot
+desk -r "$b" shot
+
+for id in "${a:?}" "${b:?}"; do
+    desk ls --json --no-screens | jq -e --arg id "$id" --arg owner "${AGENT_SESSION:?}" \
+        '[.[] | select(.id == $id)] | length == 1 and .[0].owner == $owner' || exit 2
+    desk down "$id"
+done
+```
+
+If your tool starts a fresh shell each time, save the ids from successful starts in your
+job notes. Never substitute the first or only running VM. If the list fails or the id or
+owner is missing or different, stop before `down`.
+
+## Long tests
+
+Run this whole Bash snippet with your shell tool's **background** option and a limit
+longer than the guest's (say 22 minutes for 20). Set `id` to the saved run id and use a fresh log.
+Keep the exit code: `desk ... | tail` can report success when the test failed.
+
+```bash
+rc=0
+desk -r "${id:?}" exec --timeout 1200 -- ./check >"$id.log" 2>&1 || rc=$?
+tail -n 30 "$id.log"
+exit "$rc"
+```
+
+Wait for the tool's completion notification, not `until grep` for a final line. If the
+process exited without that line, stop waiting and read the status and log. If the test
+requires the line, a zero exit alone is not a pass. `exec` passes through the
+program's code (124 on timeout); use the same wrapper for `desk scenario run FILE` and
+interpret 0/1/2 as below.
+
+If a stage normally takes a minute and has shown no progress for two, check the saved id
+and owner in `desk ls --json --no-screens`. If running, open the PNG from `desk -r "$id" shot`.
+Compare it with `tail -n 30 "$id.log"`. Handle a blocking prompt, or let visible work
+finish within the original limit. If stopped or stuck, keep the evidence and diagnose
+the last step instead of extending the wait.
+
 ## Pitfalls
 
 - Exit code 1 means the check failed: a scenario step, `desk find` with no match, `desk wait` on a
@@ -105,11 +157,6 @@ guest shell; `--root` and `--gui` apply to the whole snippet.
   was asked (no such run, a host tool or libvirt failing, the guest unreachable); its one line
   says why. A 2 is never a finding about the product under test: fix the cause or report it as
   the harness's, and do not count the test as failed.
-- Your own shell tool may stop a command after about 10 minutes, whatever `desk exec --timeout`
-  says. For longer guest work (an upgrade, a big build, a slow backup) run the desk command in
-  the background with your tool's background option and wait for it to finish, or start it
-  detached in the guest (`desk exec --root -- 'systemd-run --unit=job CMD'`) and poll
-  `systemctl is-active job` with short `desk exec` calls.
 - A still screen is not proof that something happened: right after `desk exec --gui` nothing has
   changed yet, so plain `desk wait` returns at once. Use `desk wait --change`; when an app is slow,
   check `pgrep` in the guest before concluding it failed.

@@ -45,6 +45,13 @@ Part of the desk skill ([SKILL.md](SKILL.md)); the commands and pitfalls there a
   ids, so an action it had begun may happen twice; an older agent that knows none (an older warm
   state) is not asked an action again: that fails with "in-session agent not reachable". The
   report lists each end among the failed units, with the error that ended it when there was one.
+- After a reset, if SSH or the desktop agent does not come back, check `desk ls --json
+  --no-screens`. For your running VM, open the PNG from `desk -r ID shot` before another
+  reset: it needs neither service. "Preparing Automatic Repair" or a blue "Automatic Repair"
+  screen with "Advanced options" means Windows is in recovery, not at the desktop. Keep the
+  shot and report the guest's boot problem separately. A scenario exit 2 means desk could
+  not check the step. An unreachable agent or a failed screenshot alone proves neither a
+  boot failure nor a product defect.
 - Installers: `desk push setup.msi C:/Users/tester/Downloads/` then
   `desk exec -- 'Start-Process msiexec -ArgumentList "/i C:\Users\tester\Downloads\setup.msi /qn" -Wait'`,
   or run the installer UI with `exec --gui` and click through it. UAC prompts do not appear for
