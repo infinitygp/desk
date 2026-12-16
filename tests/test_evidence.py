@@ -150,6 +150,131 @@ class ScenarioAttempts(unittest.TestCase):
         self.assertEqual(stopped.exception.code, code)
         return "".join(c.args[0] for c in out.write.call_args_list)
 
+    def test_typing_evidence_is_separate_from_passing(self):
+        steps = """
+[[step]]
+type = "query"
+[[step]]
+type = "hidden"
+[[step]]
+type = "search"
+anywhere = true
+[[step]]
+expect = "unrelated"
+[[step]]
+expect = "search result"
+confirms_type = 3
+[[step]]
+type = "shortened"
+soft = true
+[[step]]
+expect = "other"
+confirms_type = 6
+"""
+        with (
+            mock.patch("desk.display.type_text"),
+            mock.patch("desk.scenario.time.sleep"),
+            mock.patch(
+                "desk.a11y._helper",
+                side_effect=[
+                    {},
+                    {"text": "query"},
+                    {"role": "password text"},
+                    {},
+                    {"role": "entry", "name": "Search", "text": "short"},
+                ],
+            ),
+            mock.patch("desk.steps.Steps.wait_for"),
+            mock.patch("desk.a11y.format_node", return_value="result"),
+        ):
+            said = self.execute(steps, 1)
+        md = self.report()
+        self.assertNotIn("hidden", said + str(self.events) + md)
+        self.assertIn("password field", self.events[2]["typing_reason"])
+        self.assertEqual(
+            [ev.get("typing") for ev in self.events if "step" in ev],
+            [
+                "readback",
+                "unconfirmed",
+                "unconfirmed",
+                None,
+                "indirect",
+                "mismatch",
+                None,
+            ],
+        )
+        self.assertEqual(self.events[5]["confirms_type"], 3)
+        self.assertIn(
+            "1 confirmed by field readback, 1 indirectly confirmed, 1 unconfirmed", md
+        )
+        self.assertIn("unconfirmed type steps: 2", md)
+        self.assertIn("type step 3: indirectly confirmed by expect step 5", md)
+        self.assertIn("failed at step 6", md)
+
+    def test_empty_saved_text_cannot_confirm_typing(self):
+        setup = '[[step]]\nhost = ["true"]\nsave = "EMPTY"\n'
+        with (
+            mock.patch("desk.display.type_text") as send,
+            mock.patch("desk.steps.Steps.wait_for") as find,
+        ):
+            self.execute(setup + '[[step]]\ntype = "{EMPTY}"\n', 2)
+            send.assert_not_called()
+            self.execute(
+                setup + '[[step]]\ntype = "needle"\nanywhere = true\n'
+                '[[step]]\nexpect = "{EMPTY}"\nconfirms_type = 2\n',
+                2,
+            )
+            find.assert_not_called()
+        md = self.report()
+        self.assertIn("0 indirectly confirmed, 1 unconfirmed", md)
+        self.assertIn("expect needs non-empty text", md)
+
+    def test_unsupported_password_character_is_not_printed(self):
+        with mock.patch(
+            "desk.a11y.focused_field", return_value={"role": "password text"}
+        ):
+            said = self.execute('[[step]]\ntype = "ü"\n', 1)
+        self.assertIn("cannot type character 1", said)
+        self.assertNotIn("ü", said + str(self.events) + self.report())
+
+    def test_skipped_or_failed_expect_does_not_confirm_typing(self):
+        with (
+            mock.patch("desk.display.type_text"),
+            mock.patch("desk.steps.Steps.wait_for", side_effect=DeskError("not found")),
+        ):
+            self.execute(
+                '[[step]]\ntype = "needle"\nanywhere = true\n'
+                '[[step]]\nexpect = "result"\nconfirms_type = 1\nonly = ["arch"]\n'
+                '[[step]]\nexpect = "result"\nconfirms_type = 1\n',
+                1,
+            )
+        self.assertIn("0 indirectly confirmed, 1 unconfirmed", self.report())
+
+    def test_retrying_an_assertion_does_not_confirm_an_earlier_attempt(self):
+        from desk import scenario
+
+        steps = [
+            {"type": "needle", "anywhere": True},
+            {"expect": "result", "confirms_type": 1},
+        ]
+        with (
+            mock.patch(
+                "desk.scenario._step", side_effect=["anywhere", "result", "result"]
+            ),
+            mock.patch("sys.stdout"),
+        ):
+            for first in (1, 2):
+                scenario._run_steps(
+                    self.run,
+                    None,
+                    {"step": steps},
+                    first,
+                    attempt=self.start(steps, first),
+                )
+        md = self.report()
+        self.assertIn("0 indirectly confirmed, 1 unconfirmed", md)
+        self.assertEqual(md.count("indirectly confirms type step 1"), 1)
+
     def test_missing_element_and_missing_screenshot_are_separate(self):
         with mock.patch("desk.a11y.snapshot", return_value={"nodes": [], "tops": [], "truncated": False}), \
                 mock.patch("desk.a11y.explain_missing", return_value=""), mock.patch("desk.steps.time.sleep"):

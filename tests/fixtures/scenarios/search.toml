@@ -1,0 +1,18 @@
+image = "fedora-44-gnome"
+[[step]]
+exec = "mkdir -p /tmp/catalog/archive && touch /tmp/catalog/archive/quartz739.txt"
+[[step]]
+gui = "nautilus /tmp/catalog"
+[[step]]
+expect = "archive"
+role = "table cell"
+[[step]]
+key = "ctrl+f"
+[[step]]
+type = "quartz739"
+anywhere = true
+[[step]]
+expect = "quartz739.txt. File"
+role = "table cell"
+exact = true
+confirms_type = 5

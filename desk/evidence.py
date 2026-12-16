@@ -419,6 +419,42 @@ def _scenario_results(events: list[dict]) -> tuple[dict, dict[int, dict]]:
     return current, last
 
 
+def _typing_summary(last: dict[int, dict]) -> list[str]:
+    """Resolve links only among the results retained for this version, never from old detail text."""
+    typed = {
+        i: ev for i, ev in last.items() if ev.get("kind") == "type" and ev.get("ok")
+    }
+    if not typed:
+        return []
+    indirect = {
+        ev["confirms_type"]: i
+        for i, ev in last.items()
+        if ev.get("typing") == "indirect"
+        and ev.get("ok")
+        and ev["confirms_type"] in typed
+        and typed[ev["confirms_type"]].get("attempt") == ev.get("attempt")
+    }
+    read = sum(ev.get("typing") == "readback" for ev in typed.values())
+    pending = [
+        i
+        for i, ev in typed.items()
+        if ev.get("typing") == "unconfirmed" and i not in indirect
+    ]
+    unknown = len(typed) - read - len(indirect) - len(pending)
+    lines = [
+        f"- passed type steps: {read} confirmed by field readback, {len(indirect)} indirectly confirmed, "
+        f"{len(pending)} unconfirmed"
+        + (f", {unknown} without verification data" if unknown else "")
+    ]
+    for source, check in indirect.items():
+        lines.append(
+            f"  - type step {source}: indirectly confirmed by expect step {check}"
+        )
+    if pending:
+        lines.append(f"  - unconfirmed type steps: {_step_ranges(pending)}")
+    return lines
+
+
 def _step_ranges(numbers: list[int]) -> str:
     ranges: list[str] = []
     start = end = 0
@@ -529,6 +565,7 @@ def collect(run, diff: bool = False) -> Path:
             f"- result: {result}, {passed} of {total} steps passed"
             + (f", {skipped} skipped on {run.image} (only)" if skipped else "")
         )
+        md.extend(_typing_summary(last))
         if missing:
             md.append(f"- steps not checked for this version: {_step_ranges(missing)}")
         for ev in failed:

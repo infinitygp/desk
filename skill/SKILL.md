@@ -465,13 +465,48 @@ count as passed or failed. Exit 1 when any counted run failed a step, else 2 whe
 checked, 0 only when all N runs passed. `scenario check` and `run` warn about fixed waits
 (`wait = 2`, `sleep` in a command): they fail on a busy host and waste time on an idle one, so
 `expect` what should appear, or repeat a check with `until = true`. A `type` step refuses, like `desk type`,
-when a browser's focus is not in a text field. On Linux the step then reads the focused field
-back: it may already contain other text, but if the typed text is missing the step fails and
-says what the field contains. For a password field, or when no focused field can be read, the
-step reports why it could not check. `anywhere = true` skips both checks (page shortcuts);
-Windows does not check the field.
+when a browser's focus is not in a text field.
 If the run itself cannot start, `desk` exits 2 and names a screenshot of what the screen showed
 then (`runs/<id>/failed-start.png`).
+
+### What a passing `type` proves
+
+On Linux, desk reads the focused field back. It may contain other text, but if the typed
+text is missing, the step fails and says what the field shows. A password field, no readable
+field, or a desktop without readback (including Windows) leaves the text **unconfirmed**:
+desk sent the keys. `anywhere = true` skips both the browser focus guard and readback
+(use it for page shortcuts). The step label omits the text; give it a descriptive `name`
+without secrets.
+
+To confirm the effect indirectly, put `confirms_type = N` on an `expect` that could not
+pass without the input. N is the number of the earlier `type` step, counting from 1.
+Here Files searches for a file inside a subfolder. Check the result cell, not the search
+box or the window title, which also show the query:
+
+```toml
+image = "fedora-44-gnome"
+[[step]]
+exec = "mkdir -p /tmp/catalog/archive && touch /tmp/catalog/archive/quartz739.txt"
+[[step]]
+gui = "nautilus /tmp/catalog"
+[[step]]
+expect = "archive"
+role = "table cell"
+[[step]]
+key = "ctrl+f"
+[[step]]
+type = "quartz739"
+anywhere = true
+[[step]]
+expect = "quartz739.txt. File"
+role = "table cell"
+exact = true
+confirms_type = 5
+```
+
+The report counts field readbacks, indirect confirmations and unconfirmed inputs separately.
+Only a passing linked `expect` in the same attempt can confirm an unconfirmed step. When
+retrying with `--from`, include the `type` too. An unrelated check never counts.
 
 ## Testing a package end to end
 

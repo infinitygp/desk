@@ -29,7 +29,7 @@ from .steps import Steps
 
 # What a step takes besides its action (ACTIONS, declared with the functions that do them).
 OPTIONS = {"role", "exact", "timeout", "output", "rc", "name", "soft", "env", "step", "until", "anywhere", "browser",
-           "button", "window", "state", "visible", "text", "double", "to", "save", "at", "hubs", "only"}
+           "button", "window", "state", "visible", "text", "double", "to", "save", "at", "hubs", "only", "confirms_type"}
 # What every step takes besides its action: a name, soft, and only (the images it is for).
 COMMON = {"name", "soft", "only"}
 # {NAME} in a step: the stdout a host step before it kept with save = "NAME".
@@ -107,6 +107,10 @@ VALUES = {
     "button": (lambda v: v in ("left", "right", "middle"), "left, right or middle"),
     "browser": (lambda v: isinstance(v, str) and v in browser.NAMES, " or ".join(sorted(browser.NAMES))),
     "timeout": (lambda v: _number(v) and v > 0, "seconds"),
+    "confirms_type": (
+        lambda v: type(v) is int and v > 0,
+        "the number of an earlier type step",
+    ),
     "rc": (lambda v: isinstance(v, int) and not isinstance(v, bool), "an exit code"),
     **{o: (lambda v: isinstance(v, bool), "true or false")
        for o in ("exact", "soft", "until", "anywhere", "double", "visible")},
@@ -289,10 +293,16 @@ def load(path: Path) -> dict:
                             f"(it takes {', '.join(takes)})")
         for key, value in step.items():
             check, takes = (DECLARED[key].check, DECLARED[key].takes) if key in DECLARED else VALUES[key]
-            if isinstance(value, str) and SAVED.search(value):
+            if key != "confirms_type" and isinstance(value, str) and SAVED.search(value):
                 continue  # known only when the step runs, where what reads it checks it
             if not check(value):
                 raise DeskError(f"{path}: step {i}: {key} takes {takes} (got {value!r})")
+        if "confirms_type" in step:
+            source = step["confirms_type"]
+            if source >= i or "type" not in data["step"][source - 1]:
+                raise DeskError(
+                    f"{path}: step {i}: confirms_type must name an earlier type step (got {source})"
+                )
         if action == "usb_add" and "at" in step and not SAVED.search(json.dumps([step["at"], step.get("hubs", [])])):
             _checked_hubs(path, i, step)
         if (("at" in step and action == "usb_add") or (action == "usb_rm" and hubs.AT.fullmatch(str(step[action])))) \
@@ -557,6 +567,9 @@ def step_label(step: dict) -> str:
     """The step as the output, the timeline and the report name it; a host step with a name keeps
     its command too, since what ran on the host must show."""
     action, arg = describe(step)
+    if action == "type":
+        # Even scenario check prints this label, before we know whether the field is protected.
+        return step.get("name", "type")
     command = f"{action} {arg}".strip()
     if "name" not in step:
         return command
@@ -967,15 +980,20 @@ def _set_text(run, spec, steps: Steps, step: dict, capture=None) -> str:
 
 
 @_action("type", _text, "a text", {"anywhere"})
-def _type(run, spec, steps: Steps, step: dict, capture=None) -> str | None:
+def _type(run, spec, steps: Steps, step: dict, capture=None) -> str:
+    """Return a reason when the text could not be read, empty only on a matching readback."""
     value, anywhere = step["type"], step.get("anywhere", False)
-    steps.type(value, anywhere=anywhere)
-    if not anywhere and spec.family == "linux":
-        if not spec.desktop:
-            return "text not checked: a text console has no readable focused field"
-        time.sleep(0.25)
-        return a11y.check_typed_text(run, value)
-    return None
+    protected = steps.type(value, anywhere=anywhere)
+    if anywhere:
+        return "anywhere = true skips the field check (e.g. page shortcuts)"
+    if spec.family != "linux":
+        return f"no field readback on {spec.family}"
+    if not spec.desktop:
+        return "a text console has no readable focused field"
+    if protected:
+        return "the typing target was a password field"
+    time.sleep(0.25)
+    return a11y.check_typed_text(run, value)
 
 
 @_action("key", _texts, "a key combo or a list of them")
@@ -984,7 +1002,7 @@ def _key(run, spec, steps: Steps, step: dict, capture=None) -> None:
     steps.key(*([value] if isinstance(value, str) else value))
 
 
-@_action("expect", _text, "a text", {"role", "exact", "timeout", "window", "state", "visible"})
+@_action("expect", _text, "a text", {"role", "exact", "timeout", "window", "state", "visible", "confirms_type"})
 def _expect(run, spec, steps: Steps, step: dict, capture=None) -> str:
     states = step.get("state")
     node = steps.wait_for(step["expect"], step.get("role"), step.get("exact", False), step.get("timeout") or 30,
@@ -1408,6 +1426,7 @@ def _run_steps(run, spec, data: dict, first: int = 1, observed: dict | None = No
     steps.base = base or Path.cwd()  # where pull's `to` is, as [build]'s artifacts are
     steps.artifacts = artifacts or []
     steps.saved = {}  # what host steps kept with save
+    unconfirmed: set[int] = set()  # only keys sent in this attempt
     on_browser = None
     if machine is not None:
         on_browser = (machine, runs.spec_for(machine._run))
@@ -1440,19 +1459,38 @@ def _run_steps(run, spec, data: dict, first: int = 1, observed: dict | None = No
                 continue
             t0 = time.monotonic()
             unchecked = None
-            files = {}
+            extra = {}
 
             target, tspec, tsteps = on_browser if on_browser and action not in GUEST_ACTIONS else (run, spec, steps)
             try:
                 step = _substituted(step, steps.saved)
+                if action in ("type", "expect") and not step[action]:
+                    raise NotDone(
+                        f"{action} needs non-empty text after substitution; check the saved value"
+                    )
                 if action == "open":
                     step = {**step, "open": _guest_url(step["open"], run, machine)}
-                detail = _step(target, tspec, tsteps, step, partial(capture, i, files))
+                detail = _step(target, tspec, tsteps, step, partial(capture, i, extra))
+                if action == "type":
+                    if detail:
+                        unconfirmed.add(i)
+                        extra.update(typing="unconfirmed", typing_reason=detail)
+                        detail = f"text unconfirmed: {detail}"
+                    else:
+                        extra["typing"] = "readback"
+                        detail = "text confirmed by field readback"
+                elif action == "expect" and step.get("confirms_type") in unconfirmed:
+                    source = step["confirms_type"]
+                    unconfirmed.remove(source)
+                    extra.update(typing="indirect", confirms_type=source)
+                    detail = f"indirectly confirms type step {source}: {detail}"
                 if action == "shot":
                     run.log_event(attempt=attempt, shot_step=i, shot=detail)
                 passed = True
             except (StepFailed, DeskError, subprocess.TimeoutExpired, OSError, libvirt.libvirtError) as e:
                 detail, passed = str(e), False
+                if isinstance(e, a11y.TextMismatch):
+                    extra["typing"] = "mismatch"
                 # Without the guest no step says anything about the product: desk's failure (exit 2).
                 if isinstance(e, guest.NoConnection):
                     unchecked = guest.NoConnection(f"{e}; {runs.host_state(target)}")
@@ -1463,7 +1501,7 @@ def _run_steps(run, spec, data: dict, first: int = 1, observed: dict | None = No
                     unchecked = NotDone(detail)
             seconds = round(time.monotonic() - t0, 1)
             outcome = "passed" if passed else "not_checked" if unchecked else "failed"
-            log(step=i, action=label, kind=action, outcome=outcome, ok=passed, detail=detail, seconds=seconds, **files)
+            log(step=i, action=label, kind=action, outcome=outcome, ok=passed, detail=detail, seconds=seconds, **extra)
             head, *rest = detail.splitlines() or [""]
             mark = "PASS" if passed else "NOT CHECKED" if unchecked else "FAIL"
             print(

@@ -570,19 +570,20 @@ def _replace_text_windows(run, spec: dict, text: str, layout: str) -> str:
 BROWSERS = {"Firefox", "Chromium", "Google Chrome", "Epiphany"}
 
 
-def check_typing_target(run, spec) -> None:
+def check_typing_target(run, spec) -> bool:
     """Refuse to type into a browser window whose focus is not in a text field: a click that
-    missed its field (the layout moved) would otherwise turn the text into page shortcuts."""
+    missed its field (the layout moved) would otherwise turn the text into page shortcuts.
+    Remember a password field even if typing moves focus away from it."""
     if spec.family != "linux":
-        return
+        return False
     try:
         f = focused_field(run)
     except DeskError:
-        return  # where the focus is cannot be told; typing never depended on it before
+        return False  # where the focus is cannot be told; typing never depended on it before
     # Only a focused element that was found and takes no text: a walk that ran out of time or
     # missed an element Firefox does not mark as showing proves nothing.
     if f.get("app") not in BROWSERS or not f.get("role") or f.get("editable"):
-        return
+        return f.get("role") == "password text"
     where = f"{f['role']} {f['name']!r}" if f.get("role") else "nothing"
     raise DeskError(f"the keyboard focus in {f.get('window')!r} is on {where}, not in a text field, so the page "
                     "would take the keys as shortcuts; click into the field first (desk type --anywhere to "
@@ -594,6 +595,10 @@ def focused_field(run) -> dict:
     return _helper(run, "focused", "{}")
 
 
+class TextMismatch(DeskError):
+    """The field was readable but did not contain the typed text."""
+
+
 def check_typed_text(run, text: str) -> str:
     try:
         field = _helper(run, "focused", '{"read": true}')
@@ -602,13 +607,13 @@ def check_typed_text(run, text: str) -> str:
     except (DeskError, json.JSONDecodeError) as e:
         raise Unread(f"could not check the focused field after typing: {e}") from e
     if field.get("role") == "password text":
-        return "text not checked: the focused field is a password field"
+        return "the focused field is a password field"
     shown = field.get("text")
     if shown is None:
-        return "text not checked: no readable focused field"
+        return "no readable focused field"
     if text not in shown:
-        raise DeskError(
-            f"{field['role']} {field['name']!r} did not take {text!r}: the field shows {shown!r}"
+        raise TextMismatch(
+            f"{field['role']} {field['name']!r} did not take the typed text: the field shows {shown!r}"
         )
     return ""
 

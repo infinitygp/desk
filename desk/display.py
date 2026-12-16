@@ -353,7 +353,8 @@ def key_plan(text: str, layout: str = "us") -> list[list[str]]:
         elif layout == "pl" and ch.lower() in _ALTGR:
             codes = ["alt_r", *(["shift"] if ch.isupper() else []), _ALTGR[ch.lower()]]
         else:
-            raise DeskError(f"cannot type {ch!r} on the {layout} layout; use `desk set-text` on the field instead")
+            raise DeskError(f"cannot type character {len(plan) + 1} on the {layout} layout; "
+                            "use `desk set-text` on the field instead")
         plan.append(codes)
     return plan
 

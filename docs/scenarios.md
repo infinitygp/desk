@@ -36,6 +36,19 @@ not a failed step for the interruption (Ctrl-C exits 130). A completed run with 
 exits 0. If a soft failure precedes a technical stop, the report shows both and the run is
 `NOT CHECKED`, as in the summaries of `--all` and `--repeat`.
 
+The `typing` field records evidence separately from `outcome`. A passing `type` logs
+`readback` (the focused field contained the literal text) or `unconfirmed` with a
+`typing_reason`. A readable field missing that text logs `mismatch` and fails the step.
+An error reaching the guest is still `not_checked`. The label omits the argument even
+before the run, when desk cannot know whether the target is a password field.
+
+The log is append-only. The first passing `expect` explicitly linked to an unconfirmed
+input in that attempt records `typing: indirect` and `confirms_type` (the earlier step
+number); its own `step` identifies the check. The author chooses a result specific to
+that input. The original event still describes what was known when the keys were sent.
+The report counts each passing `type` once, resolving links only in the retained results.
+An older entry without `typing` is not evidence of a readback.
+
 `--from N` runs steps N.. in a run left by `--keep`, to try a fixed step again without the ones
 before it. The timeline keeps every attempt. The summary starts over at each attempt, carrying
 forward only results before N from the preceding summary for the same resolved file.
@@ -87,6 +100,8 @@ to `usb_add`, a value an `exec` checks):
 
 - Loading refuses a `{NAME}` that no step before it saves.
 - A step run with `--from` past the one that saves it fails as desk's.
+- `type` and `expect` still require non-empty text after substitution. Otherwise no keys
+  would be sent, or any result could match (exit 2).
 - Only `{` and a name in capitals count, so `{guest:80}` and code in braces stay as they are.
 
 ## Browser machine

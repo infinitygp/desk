@@ -21,6 +21,7 @@ def write(text: str) -> Path:
 class TypePostcheck(unittest.TestCase):
     def type_step(self, field, family="linux", anywhere=False, desktop="gnome"):
         steps = mock.Mock()
+        steps.type.return_value = False
         with (
             mock.patch("desk.scenario.time.sleep") as settle,
             mock.patch("desk.a11y._helper") as helper,
@@ -65,8 +66,8 @@ class TypePostcheck(unittest.TestCase):
         self.assertIn("text console", self.type_step({}, desktop=""))
 
     def test_anywhere_and_windows_do_not_wait_or_read(self):
-        self.assertEqual(self.type_step(None, anywhere=True), "")
-        self.assertEqual(self.type_step(None, family="windows"), "")
+        self.assertIn("anywhere", self.type_step(None, anywhere=True))
+        self.assertIn("windows", self.type_step(None, family="windows"))
 
     def test_transport_and_helper_errors_are_not_a_product_result(self):
         with self.assertRaises(guest.NoConnection):
@@ -76,6 +77,27 @@ class TypePostcheck(unittest.TestCase):
 
 
 class Load(unittest.TestCase):
+    def test_only_expect_can_confirm_an_earlier_type_step(self):
+        for action, source in [
+            ("click", "1"),
+            ("expect", "true"),
+            ("expect", '"1"'),
+            ("expect", "0"),
+            ("expect", "2"),
+            ("expect", "3"),
+            ("expect", "4"),
+        ]:
+            path = write(
+                'image = "a"\n[[step]]\ntype = "abc"\n[[step]]\nkey = "enter"\n'
+                f'[[step]]\n{action} = "result"\nconfirms_type = {source}'
+            )
+            self.addCleanup(path.unlink)
+            with (
+                self.subTest(action=action, source=source),
+                self.assertRaisesRegex(DeskError, "confirms_type"),
+            ):
+                scenario.load(path)
+
     def test_display_connection_needs_a_secondary_windows_monitor(self):
         for image, count, monitor, state, valid in [
             ("windows-11", 2, 2, "false", True),

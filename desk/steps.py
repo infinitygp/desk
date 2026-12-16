@@ -220,10 +220,11 @@ class Steps:
             raise NotDone(f"{node['role']} {name!r}: {note}")
         return note
 
-    def type(self, text: str, anywhere: bool = False) -> None:
-        if not anywhere:
-            a11y.check_typing_target(self.target, self.spec)
+    def type(self, text: str, anywhere: bool = False) -> bool:
+        """Send the keys and say whether the target was a password field."""
+        protected = not anywhere and a11y.check_typing_target(self.target, self.spec)
         display.type_text(self.target.dom(), text, layout=self.spec.layout)
+        return protected
 
     def key(self, *combos: str) -> None:
         for combo in combos:
