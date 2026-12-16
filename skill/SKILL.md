@@ -249,9 +249,17 @@ say which evidence was missing and why.
 Read **Scenario** separately from the automatic guest checks. `FAILED` means an expectation
 was not met (exit 1), `NOT CHECKED` that desk could not check it (exit 2), and `INCOMPLETE`
 that steps are missing, for example after Ctrl-C (exit 130). `only` skips count separately.
-In `log.jsonl` use the step's `outcome` (`passed`, `failed`, `not_checked`, `skipped`):
+In `log.jsonl` use the step's `outcome` (`passed`, `failed`, `not_checked`, `skipped`, `interrupted`):
 `ok: false` alone in older logs does not say which kind of failure it was. A missing
 screenshot or output is noted in the timeline without changing that result.
+
+For costs and evidence counts read `summary.json` next to `report.md` (`schema: 1`,
+absent in older reports). Reports are cumulative: count each `(id, created)` once
+across `run` and `browser`, then each attempt ID once within the run. Sum host
+`steps_seconds` including retries; `retained` identifies the results used now.
+Null means unmeasured, not zero. Check `evidence.missing` and `evidence.pending`
+even when `result` is `passed`. Ctrl-C can leave a timed `interrupted` step in the
+log with no `ok`; it does not count as checked.
 
 If `desk ls` says **incomplete observation** (`needs_recovery` in JSON), the VM is stopped.
 The run and its reports stay through `desk gc` and `desk up`. [Recover the files](observe.md#recovery)

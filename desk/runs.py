@@ -506,24 +506,31 @@ def warm_is_current(spec: ImageSpec) -> bool:
 
 def cold_reason(spec: ImageSpec, warm_dir: Path | None = None) -> str | None:
     """Why a run of this image would boot instead of restoring the warm state; None: it restores."""
+    return _start_choice(spec, warm_dir)[1]
+
+
+def _start_choice(spec: ImageSpec, warm_dir: Path | None) -> tuple[str, str | None]:
     if spec.family == "macos":
-        return "macOS guests always boot cold"
+        return "macos", "macOS guests always boot cold"
     if spec.derived_from:
-        return "a derived image has no warm state"
+        return "derived", "a derived image has no warm state"
     warm = (warm_dir or spec.warm_dir) / "memory.save"
     if not warm.exists():
-        return f"no warm state for {spec.name} (desk image warm {spec.name})"
+        return "missing", f"no warm state for {spec.name} (desk image warm {spec.name})"
     stale = warm_stale(spec)
     if stale:
-        return f"warm state of {spec.name} {stale} (desk image warm {spec.name} --force)"
+        return (
+            "stale",
+            f"warm state of {spec.name} {stale} (desk image warm {spec.name} --force)",
+        )
     saved_xml = conn().saveImageGetXMLDesc(str(warm), libvirt.VIR_DOMAIN_SAVE_IMAGE_XML_SECURE)
     uuid = domain_uuid(saved_xml)
     if not uuid:
         raise DeskError(f"warm state of {spec.name} names no domain UUID in {warm} (desk image warm {spec.name} --force)")
     if uuid_active(uuid):
         # Restores share the save image's UUID, so only one can run at a time.
-        return f"warm state of {spec.name} is in use by another run"
-    return None
+        return "busy", f"warm state of {spec.name} is in use by another run"
+    return "available", None
 
 
 def abandoned_warmup(name: str, xml: str) -> str | None:
@@ -706,9 +713,19 @@ def holder_alive(run: Run) -> bool:
     return stat[stat.index("(") + 1:stat.rindex(")")].lstrip(".") in AGENTS
 
 
-def up(spec: ImageSpec, run_id: str | None = None, cold: bool = False, force: bool = False,
-       displays: int = 1, resolution: tuple[int, int] | None = None, label: str | None = None,
-       shared_memory: bool = False, usbvfiod: bool = False, unattended: bool = False) -> Run:
+def up(
+    spec: ImageSpec,
+    run_id: str | None = None,
+    cold: bool = False,
+    force: bool = False,
+    displays: int = 1,
+    resolution: tuple[int, int] | None = None,
+    label: str | None = None,
+    shared_memory: bool = False,
+    usbvfiod: bool = False,
+    unattended: bool = False,
+    source: str = "manual",
+) -> Run:
     from .maintain import check_usable
 
     if run_id is not None:
@@ -717,6 +734,7 @@ def up(spec: ImageSpec, run_id: str | None = None, cold: bool = False, force: bo
     screen, emulator = macos.screen(spec)
     for warning in check_usable(spec):
         print(f"[desk] warning: {warning}", file=sys.stderr)
+    queued = time.monotonic()
     # Weekly maintenance has its own retry window and must not reclaim other runs.
     if not unattended:
         ttl = idle_ttl()
@@ -746,8 +764,21 @@ def up(spec: ImageSpec, run_id: str | None = None, cold: bool = False, force: bo
                           file=sys.stderr, flush=True)
                     waiting = True
             else:
-                return _up(spec, run_id, cold, displays, resolution, label, started=lock.close,
-                           shared_memory=shared_memory, usbvfiod=usbvfiod, screen=screen, emulator=emulator)
+                return _up(
+                    spec,
+                    run_id,
+                    cold,
+                    displays,
+                    resolution,
+                    label,
+                    started=lock.close,
+                    queued=queued,
+                    source=source,
+                    shared_memory=shared_memory,
+                    usbvfiod=usbvfiod,
+                    screen=screen,
+                    emulator=emulator,
+                )
         # Runs idle past their time give their memory back; their reports take a while, which only
         # a start that needs the memory waits for.
         gc_idle()
@@ -772,12 +803,27 @@ def require_build(spec: ImageSpec) -> None:
         raise DeskError(f"base image {spec.name} not built yet (desk image build {spec.name})")
 
 
-def _up(spec: ImageSpec, run_id: str | None, cold: bool, displays: int = 1,
-        resolution: tuple[int, int] | None = None, label: str | None = None, started=lambda: None,
-        shared_memory: bool = False, usbvfiod: bool = False, screen: str = "", emulator: str | None = None) -> Run:
+def _up(
+    spec: ImageSpec,
+    run_id: str | None,
+    cold: bool,
+    displays: int = 1,
+    resolution: tuple[int, int] | None = None,
+    label: str | None = None,
+    started=lambda: None,
+    shared_memory: bool = False,
+    usbvfiod: bool = False,
+    screen: str = "",
+    emulator: str | None = None,
+    *,
+    queued: float,
+    source: str,
+) -> Run:
     """`started` is called once the domain runs: from there on nothing is picked or checked that
     another command could take too, so the state lock is given back while the guest boots. `screen`
     and `emulator`: a macOS run's (macos.screen)."""
+    preparing = time.monotonic()
+    reason_code = "requested"
     # The controller's DMA is in the guest's RAM, which must then be shared memory.
     shared_memory = shared_memory or usbvfiod
     run_id = run_id or secrets.token_hex(3)
@@ -791,6 +837,7 @@ def _up(spec: ImageSpec, run_id: str | None, cold: bool, displays: int = 1,
     saved_xml = None
     derived = bool(spec.derived_from)
     if derived and not cold:
+        reason_code = "derived"
         print(f"[desk] booting cold: {cold_reason(spec)}")
         cold = True
     if displays > 1 and spec.family != "windows":
@@ -800,18 +847,20 @@ def _up(spec: ImageSpec, run_id: str | None, cold: bool, displays: int = 1,
                         "virtio GPU's monitor here, and the other Linux desktops were not tried with one "
                         "(resolution and --scale work)")
     if not cold and (displays != 1 or resolution):
+        reason_code = "display"
         # The warm state was saved with the image's single monitor; other hardware boots fresh.
         print(f"[desk] {displays} display(s){f' at {resolution[0]}x{resolution[1]}' if resolution else ''}: "
               "booting cold (the warm state has one monitor)")
         cold = True
     if not cold and shared_memory:
+        reason_code = "usbvfiod" if usbvfiod else "shared_memory"
         # libvirt restores a saved state only into the memory backing it was saved with, and warm
         # states are saved with the guest's RAM in anonymous memory.
         print("[desk] booting cold: the warm state's RAM is not shared memory"
               + (", which the usbvfiod controller needs" if usbvfiod else ""))
         cold = True
     if not cold:
-        reason = cold_reason(spec, warm_dir)
+        reason_code, reason = _start_choice(spec, warm_dir)
         if reason:
             print(f"[desk] booting cold: {reason}")
             cold = True
@@ -819,6 +868,7 @@ def _up(spec: ImageSpec, run_id: str | None, cold: bool, displays: int = 1,
             saved_xml = conn().saveImageGetXMLDesc(str(warm), libvirt.VIR_DOMAIN_SAVE_IMAGE_XML_SECURE)
             saved = domain_size(saved_xml)
             if saved != (spec.memory_mib, spec.vcpus):
+                reason_code = "size"
                 # A saved state comes back with the memory and CPUs it was saved with.
                 print(f"[desk] booting cold: the warm state has {saved[0]} MiB and {saved[1]} vCPUs, "
                       f"this run {spec.memory_mib} MiB and {spec.vcpus}")
@@ -928,6 +978,18 @@ def _up(spec: ImageSpec, run_id: str | None, cold: bool, displays: int = 1,
                 r.ready = time.time()
         if usbvfiod:
             controller.attach_controller(run, dom)
+        run.log_event(
+            startup={
+                "id": run.id,
+                "created": run.created,
+                "image": run.image,
+                "source": source,
+                "kind": "cold" if cold else "warm",
+                "reason": reason_code,
+                "wait_seconds": round(preparing - queued, 3),
+                "prepare_seconds": round(time.monotonic() - preparing, 3),
+            }
+        )
     except BaseException:
         # What the screen showed is the best clue to a start that failed (prepare not finding
         # what it waits for, a session that did not come up).

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 
-from . import browser, guest
+from . import browser, guest, summary
 from .config import HOME, DeskError, load_image
 
 REPORTS = HOME / "reports"
@@ -264,7 +264,15 @@ def guest_problems(run, out_dir: Path | None = None) -> dict[str, str]:
         raise DeskError(f"collecting the guest's logs gave nothing (exit {r.returncode}): "
                         + (r.stderr.decode(errors="replace").strip()[-300:] or "no output"))
     out = {k: "\n".join(v).strip() for k, v in sections.items()}
-    return openwrt_sections(out, since, zone(run)) if spec.family == "openwrt" else out
+    expected = {"failed", "journal", "coredumps", "packages"}
+    if spec.family == "openwrt":
+        expected = {"services", "log", "packages"}
+        out = openwrt_sections(out, since, zone(run))
+    elif spec.family == "linux":
+        expected.update(("unitfailures", "avc", "browser"))
+    if out_dir and (missing := expected.difference(sections)):
+        out["error"] = "missing guest log sections: " + ", ".join(sorted(missing))
+    return out
 
 
 # Sat Oct 10 00:54:12 2026 daemon.warn odhcpd[2081]: text (logd, in the guest's local time)
@@ -375,11 +383,16 @@ def _step_labels(guest_times: list[float], events: list[dict]) -> list[str]:
     return labels
 
 
-def _log(run) -> list[dict]:
-    f = run.dir / "log.jsonl"
+def _log(directory: Path) -> list[dict]:
+    f = directory / "log.jsonl"
     if not f.exists():
         return []
     return [json.loads(line) for line in f.read_text().splitlines() if line.strip()]
+
+
+def startup(run) -> dict:
+    """Keep the browser machine's start in the report that outlives both machines."""
+    return summary.startup(run, _log(run.dir))
 
 
 def _scenario_results(events: list[dict]) -> tuple[dict, dict[int, dict]]:
@@ -420,27 +433,10 @@ def _scenario_results(events: list[dict]) -> tuple[dict, dict[int, dict]]:
 
 
 def _typing_summary(last: dict[int, dict]) -> list[str]:
-    """Resolve links only among the results retained for this version, never from old detail text."""
-    typed = {
-        i: ev for i, ev in last.items() if ev.get("kind") == "type" and ev.get("ok")
-    }
-    if not typed:
+    counts, indirect, pending = summary.typing(last)
+    if not sum(counts.values()):
         return []
-    indirect = {
-        ev["confirms_type"]: i
-        for i, ev in last.items()
-        if ev.get("typing") == "indirect"
-        and ev.get("ok")
-        and ev["confirms_type"] in typed
-        and typed[ev["confirms_type"]].get("attempt") == ev.get("attempt")
-    }
-    read = sum(ev.get("typing") == "readback" for ev in typed.values())
-    pending = [
-        i
-        for i, ev in typed.items()
-        if ev.get("typing") == "unconfirmed" and i not in indirect
-    ]
-    unknown = len(typed) - read - len(indirect) - len(pending)
+    read, unknown = counts["readback"], counts["unknown"]
     lines = [
         f"- passed type steps: {read} confirmed by field readback, {len(indirect)} indirectly confirmed, "
         f"{len(pending)} unconfirmed"
@@ -477,12 +473,19 @@ def _failure(outcomes: set) -> str:
     return "FAILED (unclassified)"
 
 
-def collect(run, diff: bool = False) -> Path:
+def collect(run, diff: bool = False, *, deferred: summary.Report | None = None) -> Path:
     """Write REPORTS/<run>/report.md with the timeline, guest problems and optional file changes."""
+    metrics = deferred or summary.Report()
     out = REPORTS / run.id
-    if out.exists():
+    try:
+        out.mkdir(parents=True)
+    except FileExistsError:
         out = REPORTS / f"{run.id}-{int(time.time())}"
-    out.mkdir(parents=True)
+        try:
+            out.mkdir()
+        except FileExistsError:
+            out = REPORTS / f"{run.id}-{time.time_ns()}"
+            out.mkdir()
     copy_errors: dict[Path, str] = {}
     for name in ("shots", "step-output"):
         if (run.dir / name).is_dir():
@@ -492,9 +495,6 @@ def collect(run, diff: bool = False) -> Path:
                 # copytree has tried the other files too. Do not link a partial copy.
                 for _, dest, error in e.args[0]:
                     copy_errors[Path(dest)] = error
-    if copy_errors:
-        errors = "\n".join(f"{p.relative_to(out)}: {why}" for p, why in copy_errors.items())
-        (out / "copy-errors.txt").write_text(errors + "\n")
     for name in ("console.log", "log.jsonl"):
         if (run.dir / name).exists():
             shutil.copy(run.dir / name, out / name)
@@ -542,10 +542,12 @@ def collect(run, diff: bool = False) -> Path:
     md.append("")
     if copy_errors:
         md += ["Some evidence could not be copied ([copy errors](copy-errors.txt)).", ""]
-    events = _log(run)
+    # Use the same cutoff as the saved log, even if the run went on during collection.
+    events = _log(out)
     # Scenario steps; `desk clock --step` logged its step size as "step" before it had a name of its own.
     stepped = [ev for ev in events if "step" in ev and "ok" in ev]
     scenario, last = _scenario_results(events)
+    metrics.snapshot(run, events, last)
     if scenario:
         total = scenario["steps"]
         missing = [i for i in range(1, total + 1) if i not in last]
@@ -581,13 +583,19 @@ def collect(run, diff: bool = False) -> Path:
 
         md.append(usbvfiod.report(run, out))
     if not live:
+        metrics.missing["guest_logs"] += 1
         md.append("- the VM was not running, so no guest logs were collected")
     elif "error" in problems:
+        metrics.missing["guest_logs"] += 1
         # Not "0 failed units": nothing was looked at.
         md.append(f"- NOT CHECKED: the guest's logs could not be collected ({problems['error']})")
     elif family == "macos":
         from . import macos_logs
 
+        if any(
+            f"{key} error" in problems for key in ("journal", "packages", "coredumps")
+        ):
+            metrics.missing["guest_logs"] += 1
         md.extend(macos_logs.summary(problems))
     else:
         failed = problems.get("failed", "")
@@ -612,10 +620,10 @@ def collect(run, diff: bool = False) -> Path:
         if entries:
             web = [line for _, line in entries]
             errs = browser.errors(web)
-            summary = f"{len(errs)} errors, {len(web)} messages"
+            console = f"{len(errs)} errors, {len(web)} messages"
             unknown = browser.unlevelled(web)
             if unknown:
-                summary += f"; {browser.unlevelled_note(len(unknown))}"
+                console += f"; {browser.unlevelled_note(len(unknown))}"
             if stepped:
                 # Which scenario step each message came in, so what setup (installing, logging in,
                 # loading other pages) logged is told apart from what the steps under test did.
@@ -624,13 +632,16 @@ def collect(run, diff: bool = False) -> Path:
                 errs = [w for w, (_, line) in zip(web, entries) if browser.ERROR.match(line[9:])]
                 setup = sum(1 for e in errs if "[before the first step]" in e)
                 if setup:
-                    summary += f"; {setup} of the errors before the first step"
+                    console += f"; {setup} of the errors before the first step"
             (out / "browser-console.txt").write_text("\n".join(web) + "\n")
-            md.append(f"- browser console: {summary} (see browser-console.txt)"
-                      + ("\n\n```\n" + "\n".join(errs[:20]) + "\n```\n" if errs else ""))
+            md.append(
+                f"- browser console: {console} (see browser-console.txt)"
+                + ("\n\n```\n" + "\n".join(errs[:20]) + "\n```\n" if errs else "")
+            )
         pkgs = problems.get("packages", "")
         md.append("- package changes:" + (f"\n\n```\n{pkgs}\n```\n" if pkgs else " none"))
     if "diff error" in problems:
+        metrics.missing["diff"] += 1
         md.append(f"- changed files not listed: {problems['diff error']}")
     if changes is not None:
         md += ["", "## Files changed since the image", "", "```", format_changes(changes, limit=100), "```",
@@ -643,7 +654,15 @@ def collect(run, diff: bool = False) -> Path:
         tz = zone(run)
     except Exception:  # noqa: BLE001 - an image whose definition is gone still gets its report
         tz = None
-    md += [""] + observed.section(run, out, events, tz)
+    md += [""] + observed.section(
+        run, out, events, tz, metrics=metrics, copy_errors=copy_errors
+    )
+    if copy_errors:
+        metrics.missing["copy"] += len(copy_errors)
+        errors = "\n".join(
+            f"{p.relative_to(out)}: {why}" for p, why in copy_errors.items()
+        )
+        (out / "copy-errors.txt").write_text(errors + "\n")
     md += ["## Timeline", ""]
     if not events:
         md.append("(no desk commands were recorded)")
@@ -665,16 +684,21 @@ def collect(run, diff: bool = False) -> Path:
                 md.append(f"  - build: {ev['build']}")
         elif "step" in ev and "ok" in ev:
             mark = "ok" if ev["ok"] else _failure({ev.get("outcome")})
+            if ev.get("kind") == "shot" and not ev["ok"]:
+                # The diagnostic shot after a failure is a separate capture.
+                metrics.missing["screenshot"] += 1
             detail = ev["detail"].split("\n", 1)[0]
             md.append(f"- {stamp} step {ev['step']} {mark}: {one_line(ev['action'])} ({ev['seconds']} s)"
                       + (f" → {detail}" if detail else ""))
             if "output_error" in ev:
+                metrics.missing["output"] += 1
                 md[-1] += f" — missing output: {ev['output_error']}"
             elif "output_file" in ev:
                 path = ev["output_file"]
                 if out / path not in copy_errors and (out / path).is_file():
                     md[-1] += f" [output]({path})"
                 else:
+                    metrics.missing["output"] += 1
                     why = copy_errors.get(out / path, "not found in the report")
                     md[-1] += f" — missing output: `{path}` {why}"
         elif "step" in ev and "skipped" in ev:
@@ -689,11 +713,15 @@ def collect(run, diff: bool = False) -> Path:
         elif "observe" in ev:
             md.append(f"- {stamp} {observed.timeline(ev)}")
         elif ev.get("record") == "start":
+            metrics.pending["video"] = 1
             md.append(f"- {stamp} recording started ({ev.get('fps')} fps)")
         elif ev.get("record") == "stop":
+            metrics.pending.pop("video", None)
             if ev.get("video"):
+                metrics.videos.append(ev["video"])
                 md.append(f"- {stamp} recording stopped: [{ev['video']}]({ev['video']}) ({ev['seconds']} s)")
             else:
+                metrics.missing["video"] += 1
                 md.append(f"- {stamp} missing recording: {ev.get('video_error', 'no video saved')}")
         elif "shot" in ev or "shot_error" in ev:
             name = Path(ev["shot"]).name if "shot" in ev else ""
@@ -701,10 +729,13 @@ def collect(run, diff: bool = False) -> Path:
             if name and shot not in copy_errors and shot.is_file():
                 md.append(f"\n  ![{name}](shots/{name})\n")
             else:
+                metrics.missing["screenshot"] += 1
                 where = f" for step {ev['shot_step']}" if "shot_step" in ev else ""
                 why = ev.get("shot_error", f"`shots/{name}` " + copy_errors.get(shot, "not found in the report"))
                 md.append(f"- {stamp} missing screenshot{where}: {why}")
     (out / "report.md").write_text("\n".join(md) + "\n")
+    if deferred is None:
+        metrics.write(out)
     return out
 
 
@@ -717,10 +748,15 @@ def reported(run) -> bool:
     except OSError:
         return False
     try:
-        last = (Path(run.dir) / "log.jsonl").stat().st_mtime
+        log = (Path(run.dir) / "log.jsonl").stat()
     except OSError:
-        last = run.created
-    return at >= max(run.created, last)
+        return at >= run.created
+    # A command may have appended while the report was waiting for guest logs.
+    try:
+        copied = (REPORTS / run.id / "log.jsonl").stat().st_size
+    except OSError:
+        return False
+    return copied == log.st_size and at >= max(run.created, log.st_mtime)
 
 
 @contextmanager
@@ -809,6 +845,7 @@ def finish(run, keep: bool = False, diff: bool = False, report: bool = True,
         observation_errors = []
         unreported = False
         out, videos = None, []
+        metrics = summary.Report()
         try:
             if not running:
                 # Collection can fail even while persisting its own failure (e.g. ENOSPC).
@@ -827,7 +864,7 @@ def finish(run, keep: bool = False, diff: bool = False, report: bool = True,
                 print(f"[desk] warning: no video ({type(e).__name__}: {e})", file=sys.stderr)
             if report and (stopped or run.live_domain() is not None):
                 try:
-                    out = collect(run, diff=diff)
+                    out = collect(run, diff=diff, deferred=metrics)
                     if out and (out / "copy-errors.txt").is_file():
                         unreported = True
                         print(f"[desk] warning: incomplete report; the run's files stay in {run.dir}", file=sys.stderr)
@@ -839,7 +876,19 @@ def finish(run, keep: bool = False, diff: bool = False, report: bool = True,
                 videos = record.save_videos(run, out or REPORTS / run.id)
             except OSError as e:
                 unreported = True
+                metrics.missing["video_copy"] += 1
                 print(f"[desk] warning: videos not kept ({e})", file=sys.stderr)
+            if out and metrics.data:
+                if observation_errors:
+                    metrics.missing["observation_collection"] += len(observation_errors)
+                try:
+                    metrics.write(out)
+                except OSError as e:
+                    unreported = True
+                    print(
+                        f"[desk] warning: no summary ({e}); the run's files stay in {run.dir}",
+                        file=sys.stderr,
+                    )
         except BaseException:
             unreported = True
             raise

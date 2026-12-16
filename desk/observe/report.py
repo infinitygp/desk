@@ -65,15 +65,25 @@ def where(t: float, events: list[dict]) -> dict:
     return out
 
 
-def section(run, out: Path, events: list[dict], tz=None) -> list[str]:
+def section(
+    run, out: Path, events: list[dict], tz=None, *, metrics=None, copy_errors=None
+) -> list[str]:
     from . import PROVIDERS
 
-    sessions = Store(run).all()
+    errors: list[str] = []
+    sessions = Store(run).all(errors)
+    if metrics and errors:
+        metrics.missing["observation_metadata"] += len(errors)
     if not sessions:
         return []
     md = ["## Observation", ""]
     data = {"schema": 1, "run": run.id, "image": run.image, "created": run.created, "sessions": []}
     for s in sessions:
+        if metrics:
+            if s.complete is None:
+                metrics.pending["observation"] += 1
+            elif not s.complete:
+                metrics.missing["observation"] += 1
         p = PROVIDERS.get(s.provider)
         record = asdict(s)
         state = s.state + (", complete" if s.complete else ", NOT complete" if s.complete is False else "")
@@ -123,8 +133,23 @@ def section(run, out: Path, events: list[dict], tz=None) -> list[str]:
             rel = None
             if a.get("path") and Path(a["path"]).exists():
                 rel = Path("observe") / s.id / a["name"]
-                _keep(Path(a["path"]), out / rel)
+                try:
+                    _keep(Path(a["path"]), out / rel)
+                except OSError as e:
+                    if copy_errors is None:
+                        raise
+                    copy_errors[out / rel] = str(e)
+                    md.append(
+                        f"- missing from report: {a['name']} ([copy errors](copy-errors.txt))"
+                    )
+                    rel = None
             record["artifacts"].append({**a, "report_path": str(rel) if rel else None})
+            if (
+                metrics
+                and a.get("required", True)
+                and not (rel and a.get("verified") and a.get("transferred"))
+            ):
+                metrics.missing["artifact"] += 1
             state_ = "verified" if a.get("verified") else "NOT verified" if a.get("transferred") else "NOT copied"
             name = f"[{a['name']}]({rel})" if rel else a["name"]
             md.append(f"- {name}: {state_}, {_mib(a.get('bytes') or a.get('guest_bytes'))}"

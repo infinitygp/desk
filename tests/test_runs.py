@@ -136,6 +136,7 @@ class Gc(unittest.TestCase):
     def test_a_run_reported_before_is_not_reported_again(self):
         old = self.run_idle_for("old", 3)
         report = evidence.collect(old) / "report.md"  # desk down --keep wrote it then
+        report.with_name("summary.json").unlink()  # a report by an earlier release
         # The run's last command before it, gc's own line after it.
         os.utime(old.dir / "log.jsonl", (time.time() - 10,) * 2)
         os.utime(report, (time.time() - 5,) * 2)
@@ -144,6 +145,26 @@ class Gc(unittest.TestCase):
         self.assertFalse(old.dir.exists())
         self.assertEqual([p.name for p in (self.home / "reports").iterdir()], ["old"])
         self.assertEqual(report.stat().st_mtime, written)
+
+    def test_summary_checks_the_video_after_the_copy(self):
+        run = self.run_idle_for("movie", 3)
+        run.log_event(record="start")
+        run.log_event(record="stop", video="video-1.webm", seconds=2)
+        (run.dir / "videos").mkdir()
+        (run.dir / "videos" / "video-1.webm").write_bytes(b"video")
+        with (
+            mock.patch("desk.record.save_videos", side_effect=OSError("quota")),
+            mock.patch("sys.stderr"),
+        ):
+            out, _ = evidence.finish(run, stopped=True)
+        missing = json.loads((out / "summary.json").read_text())["evidence"]["missing"]
+        self.assertEqual(missing["video"], 1)
+        self.assertEqual(missing["video_copy"], 1)
+        out, _ = evidence.finish(run, stopped=True)
+        self.assertEqual(
+            json.loads((out / "summary.json").read_text())["evidence"]["missing"],
+            {"guest_logs": 1},
+        )
 
     def test_an_earlier_run_of_the_same_name_does_not_count_as_its_report(self):
         yesterday = self.home / "reports" / "old"
@@ -164,7 +185,7 @@ class Gc(unittest.TestCase):
     def test_a_run_whose_owner_came_back_meanwhile_stays(self):
         old = self.run_idle_for("old", 3)
 
-        def collect_slowly(run, diff=False):
+        def collect_slowly(run, diff=False, *, deferred):
             runs.load(run.id).touch()  # desk shot -r old, while the report is written
             return self.home / "reports" / run.id
 
@@ -261,7 +282,7 @@ class Gc(unittest.TestCase):
     def test_one_teardown_at_a_time(self):
         old = self.run_idle_for("old", 3)
 
-        def second_down(run, diff=False):
+        def second_down(run, diff=False, *, deferred):
             with self.assertRaisesRegex(runs.DeskError, "being taken down by another"):
                 evidence.finish(run)
             return self.home / "reports" / run.id
@@ -397,6 +418,13 @@ class Up(unittest.TestCase):
                                        ("waiting for the session", False), ("provisioning", False),
                                        ("preparing", False)])
         self.assertTrue(run.ready)
+        start = evidence.startup(run)
+        self.assertEqual(
+            (start["kind"], start["reason"], start["source"]),
+            ("cold", "missing", "manual"),
+        )
+        self.assertGreaterEqual(start["wait_seconds"], 0)
+        self.assertGreaterEqual(start["prepare_seconds"], 0)
         self.assertTrue(run.in_use())  # held by this process, so gc leaves it to it
         self.assertFalse(runs._locked)
 

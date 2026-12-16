@@ -229,6 +229,49 @@ class Report(unittest.TestCase):
     def test_no_sessions_no_section(self):
         self.assertEqual(report.section(self.run, tmpdir(self), []), [])
 
+    def test_observation_copy_failure_keeps_the_summary_and_marks_the_report(self):
+        observe.start(
+            self.run,
+            "procmon",
+            options={"exe": PROCMON},
+            host=self.host,
+            guest=self.guest,
+        )
+        observe.stop(self.run, host=self.host, guest=self.guest)
+        self.run.ready = 0.0
+        self.run.live = False
+        with (
+            mock.patch.object(evidence, "REPORTS", tmpdir(self)),
+            mock.patch.object(report, "_keep", side_effect=OSError("quota")),
+        ):
+            out = evidence.collect(self.run)
+        data = json.loads((out / "summary.json").read_text())
+        self.assertFalse(data["evidence"]["complete"])
+        self.assertGreater(data["evidence"]["missing"]["artifact"], 0)
+        self.assertIn("quota", (out / "copy-errors.txt").read_text())
+
+    def test_summary_requires_verified_observation_files_but_not_optional_ones(self):
+        from desk.summary import Report
+
+        observe.start(
+            self.run,
+            "procmon",
+            options={"exe": PROCMON},
+            host=self.host,
+            guest=self.guest,
+        )
+        metrics = Report()
+        report.section(self.run, tmpdir(self), self.run.events, metrics=metrics)
+        self.assertEqual(metrics.pending["observation"], 1)
+        observe.stop(self.run, host=self.host, guest=self.guest)
+        with Store(self.run).edit("s1") as session:
+            session.artifacts[0]["verified"] = False
+            session.artifacts.append({"name": "optional", "required": False})
+        metrics = Report()
+        report.section(self.run, tmpdir(self), self.run.events, metrics=metrics)
+        self.assertEqual(metrics.missing, {"artifact": 1})
+        self.assertFalse(metrics.pending)
+
     def test_a_session_that_is_not_complete_says_why(self):
         observe.start(self.run, "procmon", options={"exe": PROCMON}, host=self.host, guest=self.guest)
         self.run.live = False

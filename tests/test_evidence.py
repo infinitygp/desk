@@ -131,7 +131,9 @@ class ScenarioAttempts(unittest.TestCase):
 
         (self.root / "log.jsonl").write_text("".join(json.dumps(ev) + "\n" for ev in self.events))
         with mock.patch.object(evidence, "REPORTS", self.root / "reports"):
-            return (evidence.collect(self.run) / "report.md").read_text()
+            out = evidence.collect(self.run)
+            self.summary = json.loads((out / "summary.json").read_text())
+            return (out / "report.md").read_text()
 
     def execute(self, steps, code, *options):
         from desk import cli, scenario
@@ -190,7 +192,12 @@ confirms_type = 6
             said = self.execute(steps, 1)
         md = self.report()
         self.assertNotIn("hidden", said + str(self.events) + md)
-        self.assertIn("password field", self.events[2]["typing_reason"])
+        steps = [e for e in self.events if "step" in e]
+        self.assertIn("password field", steps[1]["typing_reason"])
+        self.assertEqual(
+            self.summary["typing"],
+            dict(readback=1, indirect=1, unconfirmed=1, unknown=0),
+        )
         self.assertEqual(
             [ev.get("typing") for ev in self.events if "step" in ev],
             [
@@ -203,7 +210,7 @@ confirms_type = 6
                 None,
             ],
         )
-        self.assertEqual(self.events[5]["confirms_type"], 3)
+        self.assertEqual(steps[4]["confirms_type"], 3)
         self.assertIn(
             "1 confirmed by field readback, 1 indirectly confirmed, 1 unconfirmed", md
         )
@@ -279,12 +286,32 @@ confirms_type = 6
         with mock.patch("desk.a11y.snapshot", return_value={"nodes": [], "tops": [], "truncated": False}), \
                 mock.patch("desk.a11y.explain_missing", return_value=""), mock.patch("desk.steps.time.sleep"):
             self.execute('[[step]]\nexpect = "Done"\ntimeout = 0.01\n', 1)
-        self.assertEqual(self.events[1]["outcome"], "failed")
+        self.assertEqual([e["outcome"] for e in self.events if "step" in e], ["failed"])
         md = self.report()
+        self.assertEqual(self.summary["result"], "failed")
+        self.assertEqual(self.summary["evidence"]["missing"]["screenshot"], 1)
         self.assertIn("result: FAILED,", md)
         self.assertIn("failed at step 1 (expect Done): element 'Done' did not appear", md)
         self.assertIn("missing screenshot for step 1: VM gone", md)
         self.assertNotIn("missing recording", md)
+
+    def test_a_diagnostic_screenshot_does_not_replace_a_requested_one(self):
+        self.start([{"shot": "before"}])
+        self.run.log_event(
+            attempt=self.attempt,
+            step=1,
+            kind="shot",
+            action="shot before",
+            ok=False,
+            outcome="not_checked",
+            seconds=0.1,
+            detail="capture failed",
+        )
+        (self.root / "shots").mkdir()
+        (self.root / "shots" / "later.png").write_bytes(b"image")
+        self.run.log_event(attempt=self.attempt, shot_step=1, shot="later.png")
+        self.report()
+        self.assertEqual(self.summary["evidence"]["missing"]["screenshot"], 1)
 
     def test_unread_tree_after_soft_failure_stops_the_run(self):
         with mock.patch("desk.a11y.snapshot", side_effect=DeskError("bus unavailable")), \
@@ -312,6 +339,8 @@ confirms_type = 6
         self.assertIn("FAILED at step 1: exit 2 (expected 0)", summary)
         self.assertIn("NOT CHECKED: step 1: SSH lost; VM gone", summary)
         self.assertIn("not checked at step 1 (exec test): SSH lost; VM gone", self.report())
+        self.assertEqual(self.summary["result"], "not_checked")
+        self.assertTrue(self.summary["attempts"][-1]["steps"][0]["guest_unavailable"])
 
     def test_missing_files_leave_available_output_and_result_intact(self):
         with mock.patch("desk.guest.ssh_run", side_effect=[subprocess.CompletedProcess([], rc, b"saved", b"")
@@ -326,12 +355,22 @@ confirms_type = 6
         self.assertNotIn(f"[output]({gone})", md)
         self.assertIn(f"missing output: `{gone}`", md)
         self.assertIn("missing screenshot for step 2: `shots/gone.png`", md)
+        self.assertEqual(self.summary["evidence"]["missing"]["output"], 1)
 
     def test_interruption_after_four_of_eight(self):
         with mock.patch("desk.scenario._step", side_effect=[""] * 4 + [KeyboardInterrupt()]):
             self.execute('[[step]]\nexec = "true"\n' * 8, 130)
         md = self.report()
         self.assertIn("result: INCOMPLETE, 4 of 8 steps passed", md)
+        self.assertEqual(self.summary["result"], "interrupted")
+        self.assertEqual(self.summary["missing_steps"], 4)
+        (attempt,) = self.summary["attempts"]
+        partial = attempt["steps"][-1]
+        self.assertEqual(
+            (partial["step"], partial["outcome"], partial["retained"]),
+            (5, "interrupted", False),
+        )
+        self.assertIsNotNone(partial["seconds"])
         self.assertIn("steps not checked for this version: 5-8", md)
         self.assertNotIn("failed at step", md)
 
@@ -422,6 +461,93 @@ confirms_type = 6
         self.assertIn("result: passed, 3 of 4 steps passed, 1 skipped", md)
         self.assertNotIn("failed at step", md)
         self.assertIn("step 3 FAILED", md)
+        attempts = self.summary["attempts"]
+        self.assertEqual(self.summary["result"], "passed")
+        self.assertEqual([a["steps_seconds"] for a in attempts], [2, 2, 1])
+        self.assertIsNone(attempts[0]["steps"][1]["seconds"])
+        self.assertEqual(
+            [[s["step"] for s in a["steps"] if s["retained"]] for a in attempts],
+            [[1, 2], [3], [4]],
+        )
+
+    def test_summary_identifies_the_start_once_without_copying_user_data(self):
+        import hashlib
+        import json
+
+        self.run.owner = "/home/private/session"
+        self.run.log_event(argv=["exec", "private-command"])
+        self.start([{"type": "private-text"}], file="private-file.toml")
+        self.run.log_event(
+            attempt=self.attempt,
+            step=1,
+            action="private-label",
+            detail="private-output",
+            seconds=0.0,
+            ok=True,
+            kind="type",
+        )
+        self.report()
+        first = self.summary
+        self.assertNotIn("private", json.dumps(first))
+        self.assertEqual(
+            first["owner_sha256"], hashlib.sha256(self.run.owner.encode()).hexdigest()
+        )
+        self.assertEqual(first["typing"]["unknown"], 1)
+        self.assertEqual(first["attempts"][0]["steps_seconds"], 0)
+        self.assertIsNone(first["run"]["wait_seconds"])
+        self.assertIsNone(first["guest_steps_seconds"])
+        self.report()
+        self.assertEqual(first["run"], self.summary["run"])
+        self.assertEqual(first["attempts"], self.summary["attempts"])
+        self.events.clear()
+        self.run.created += 0.1
+        self.report()
+        self.assertNotEqual(first["run"]["created"], self.summary["run"]["created"])
+        self.assertIsNone(self.summary["result"])
+        self.assertEqual(self.summary["attempts"], [])
+
+    def test_unfinished_setup_does_not_pass_and_has_no_step_time(self):
+        with mock.patch(
+            "desk.scenario._copy_artifacts", side_effect=DeskError("no copy")
+        ):
+            self.execute('[[step]]\nexec = "true"\n', 2)
+        self.report()
+        self.assertEqual(self.summary["result"], "not_checked")
+        (attempt,) = self.summary["attempts"]
+        self.assertGreaterEqual(attempt["setup_seconds"], 0)
+        self.assertIsNone(attempt["steps_seconds"])
+
+    def test_build_time_is_not_artifact_lookup_and_commands_stay_out(self):
+        steps = '[build]\nrun = "echo private"\n[[step]]\nhost = ["true"]\n'
+        self.execute(steps, 0)
+        self.execute(steps, 0, "--no-build")
+        self.report()
+        built, skipped = self.summary["attempts"]
+        self.assertGreaterEqual(built["build_seconds"], 0)
+        self.assertIsNone(skipped["build_seconds"])
+        self.assertTrue(skipped["build_skipped"])
+        self.assertNotIn("private", str(self.summary))
+
+    def test_incomplete_guest_sections_and_later_commands(self):
+        from desk import evidence
+
+        self.run.live_domain.return_value = object()
+        self.run.since = 99
+        self.run.clock_offset = 0
+        self.run.log_event(argv=["shot"])
+
+        def partial(*args, **kwargs):
+            with (self.root / "log.jsonl").open("a") as log:
+                log.write('{"t": 102, "argv": ["later"]}\n')
+            return subprocess.CompletedProcess([], 0, b"=== failed\n", b"")
+
+        with mock.patch("desk.guest.ssh_run", side_effect=partial):
+            md = self.report()
+        self.assertIn("missing guest log sections", md)
+        self.assertEqual(self.summary["evidence"]["missing"]["guest_logs"], 1)
+        self.assertNotIn("later", md)
+        with mock.patch.object(evidence, "REPORTS", self.root / "reports"):
+            self.assertFalse(evidence.reported(self.run))
 
     def test_interrupted_retry_does_not_reuse_the_tail_or_late_results(self):
         steps = [{"exec": "true"}] * 3

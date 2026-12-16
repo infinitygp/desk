@@ -191,7 +191,13 @@ def run_selftest(image: str, reboot: bool = False, keep: bool = False, spec: Ima
 
     def start():
         nonlocal run
-        run = runs.up(spec, run_id=f"selftest-{secrets.token_hex(3)}", label="selftest", unattended=unattended)
+        run = runs.up(
+            spec,
+            run_id=f"selftest-{secrets.token_hex(3)}",
+            label="selftest",
+            unattended=unattended,
+            source="selftest",
+        )
         cold = run.domain == f"desk-{run.id}"
         if cold and usable and not spec.warm_version:
             # The only reason left: another run restored it while this one waited for memory.

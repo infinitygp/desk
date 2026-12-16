@@ -14,6 +14,7 @@ repeatable tests" and "Evidence report"); this file holds the reasons and the me
 - [Several images](#several-images)
 - [Repeating](#repeating)
 - [Evidence](#evidence)
+- [Run summary (JSON)](#run-summary-json)
 
 ## Scenarios
 
@@ -29,6 +30,7 @@ The runner records `outcome` in each `log.jsonl` step event when it knows the re
 | `failed` | An expectation was not met (`ok: false`, exit 1), including a guest command returning 2 when 0 was expected. |
 | `not_checked` | Desk could not make the check (`ok: false`, exit 2). It stops even at a soft step. |
 | `skipped` | `only` left the step out (`skipped` says why, no `ok`). |
+| `interrupted` | Ctrl-C during a step: its elapsed time, no `ok` or retained result. |
 
 `detail` gives the reason. An older `ok: false` without a category stays unclassified:
 the report never guesses from the message. An interrupted attempt has missing step numbers,
@@ -212,6 +214,86 @@ controller's tree at the end. `usbvfiod.log` and the pcap of the guest's USB tra
 32 MiB) go into the report's directory.
 
 One command at a time takes a run down; a second `desk down` of it is refused.
+
+### Run summary (JSON)
+
+`summary.json` next to `report.md` is a cumulative snapshot, not an increment. Read
+`schema` first (currently `1`); ignore unknown fields. Older reports have no such file.
+Use **`(run.id, run.created)`** as the start key, preserving the fractional seconds.
+The same name tomorrow is another VM. A non-null `browser` describes another start in
+the same format: count its key even if the browser did not get a separate report.
+`owner_sha256` is the lowercase SHA-256 of the UTF-8 session identifier (`AGENT_SESSION`
+at startup), or null. No command, label, file name, field value or error message is needed.
+
+To count costs across reports:
+
+1. Count each start key once. `source` is `manual` (`desk up`), `scenario`, `browser`
+   or `selftest`. The `startup` log entry records the choice at the time: `warm` with
+   reason `available`, or `cold` with `requested` (`--cold`), `missing`, `stale`, `busy`
+   (another run holds the warm state), `size` (RAM or CPU), `display`, `shared_memory`,
+   `usbvfiod`, `derived` or `macos`. Old runs may lack these fields (null).
+2. Within each start, take each `attempts[].id` once. `--from` has `resume: true`
+   and a new ID, even from step 1. `version` is the scenario digest. Only compare
+   legacy attempts without IDs within one snapshot. For overlapping snapshots use
+   the one with the longest log for that attempt. Sum `steps_seconds` across those
+   attempts, **including** results later replaced. Count each report's own
+   `evidence.seconds` separately.
+3. For the verdict use the latest scenario start and only steps with `retained: true`.
+   Their enclosing attempt identifies the source of each result, including a reused
+   prefix. Top-level `result`, `missing_steps` and `typing` describe this selection;
+   they are null and `attempts` is empty without a scenario. The attempt's own
+   `result` and `typing` cover its requested range `first` through `total` only.
+
+All durations are **seconds on the host's monotonic clock**. `null` means no measurement;
+`0` is measured, possibly rounded. `created` (run allocation), `started` (attempt header
+`t`) and `reported` (summary publication) are host Unix timestamps in seconds.
+
+| Field | Interval or source |
+|---|---|
+| `run.wait_seconds` | Admission to the host: idle cleanup, state lock and memory checks including retries, until the start is admitted. |
+| `run.prepare_seconds` | From admission through image selection, domain creation or restore, guest readiness and startup checks. Includes work before `created`. |
+| `attempts[].build_seconds` | Host build command before starting the VM. Null without that command, including `build_skipped: true` (`--no-build` or a repeat using existing artifacts). |
+| `attempts[].setup_seconds` | From the attempt header until setup ends, including copies, devices and observations. Includes the browser VM's wait and preparation if started here; do not add them twice. |
+| `attempts[].steps[].seconds` | `log.jsonl` step duration including transport, waits and retries, rounded to 0.1 s. Null for a skip. `steps_seconds` sums those readings, including a partial step interrupted by Ctrl-C; null if none. |
+| `guest_steps_seconds` | Null: the guest does not supply an independent duration. Neither host round trips nor adjustable guest wall clocks are guest execution times. |
+| `evidence.seconds` | This collection through Markdown and file copies, including any observation shutdown and video encoding/copy at teardown, excluding VM destruction. |
+
+`result` is `passed`, `failed` (expectation), `not_checked` (technical stop),
+`interrupted` (Ctrl-C), `incomplete` (missing steps without a known failure) or
+`unclassified` (legacy failure). `stop` identifies a setup failure or interruption,
+otherwise null. Each step has its number, `kind`, `outcome` (including `skipped`) and
+`guest_unavailable` (lost SSH or session agent). An interrupted step supplies time,
+not a retained result. `typing` counts passing inputs by `readback`, `indirect`,
+`unconfirmed` and `unknown` (no verification data).
+
+`evidence.complete` requires empty `missing` and `pending` maps. These count issues
+for the **whole report**, independently of the verdict. Missing categories are
+`guest_logs`, `diff` when requested, `screenshot`, `output`, `video`, `copy`,
+`video_copy`, `observation`, `observation_metadata`, `observation_collection` and
+`artifact` (required observation files absent or unverified). One copy failure can
+also leave a required file missing; do not add these counts as unique files. Open
+observations and recordings are pending. A live `desk report` does not copy videos;
+the final report checks them after the copy.
+
+Examples (selected fields; IDs abbreviated):
+
+```json
+{"schema":1,"run":{"id":"a","created":100.2,"image":"arch-gnome","source":"scenario","kind":"warm","reason":"available","wait_seconds":0.006,"prepare_seconds":2.5},
+ "attempts":[{"id":"p","started":102.7,"build_seconds":null,"setup_seconds":0,"steps_seconds":0.3,"steps":[{"step":1,"kind":"exec","seconds":0.3,"outcome":"passed","retained":true}]}],
+ "guest_steps_seconds":null,"result":"passed","evidence":{"reported":103.2,"seconds":0.2,"complete":true,"missing":{},"pending":{}}}
+```
+
+```json
+{"schema":1,"run":{"id":"b","created":102.8,"image":"arch-gnome","source":"scenario","kind":"cold","reason":"busy","wait_seconds":0.01,"prepare_seconds":18.4},
+ "attempts":[{"id":"q","started":121.2,"build_seconds":0.8,"setup_seconds":0.1,"steps_seconds":0.5,"result":"failed"},
+             {"id":"r","started":137.1,"resume":true,"first":2,"build_seconds":null,"setup_seconds":0,"steps_seconds":0.2,"result":"passed"}],
+ "guest_steps_seconds":null,"result":"passed","evidence":{"reported":138,"seconds":0.4,"complete":false,"missing":{"screenshot":1},"pending":{}}}
+```
+
+```json
+{"schema":1,"run":{"id":"a","created":180.5,"image":"arch-gnome","source":"manual","kind":"cold","reason":"requested","wait_seconds":0.005,"prepare_seconds":17.4},
+ "attempts":[],"guest_steps_seconds":null,"result":null,"evidence":{"reported":212,"seconds":0.3,"complete":true,"missing":{},"pending":{}}}
+```
 
 ### Cleaning up
 

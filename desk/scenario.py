@@ -15,6 +15,7 @@ import time
 import tomllib
 import uuid
 from collections.abc import Callable, Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC
 from functools import partial
@@ -585,14 +586,19 @@ def _base(path: Path, data: dict) -> Path:
     return Path(r.stdout.strip()) if r.returncode == 0 else path.parent
 
 
-def _build(data: dict, repo: Path, skip: bool = False) -> tuple[list[Path], str]:
+def _build(
+    data: dict, repo: Path, skip: bool = False, *, timings: dict | None = None
+) -> tuple[list[Path], str]:
     """The artifacts, built first unless `skip` (desk scenario run --no-build); and what the
     report says of the build when it was skipped."""
     build = data.get("build", {})
     if build.get("run") and not skip:
         print(f"build: {build['run']}", flush=True)
+        started = time.monotonic()
         if subprocess.run(build["run"], shell=True, cwd=repo).returncode != 0:
             raise DeskError(f"build failed: {build['run']}")
+        if timings is not None:
+            timings["build_seconds"] = round(time.monotonic() - started, 3)
     files = []
     for pattern in build.get("artifacts", []):
         hits = [Path(p) for p in glob.glob(str(repo / pattern))]
@@ -1180,6 +1186,25 @@ def _start_attempt(run, path: Path, data: dict, **fields) -> str:
     return attempt
 
 
+@contextmanager
+def _setup(run, path: Path, data: dict, **fields):
+    attempt = _start_attempt(run, path, data, **fields)
+    started = time.monotonic()
+    status = "not_checked"
+    try:
+        yield attempt
+        status = "ready"
+    except KeyboardInterrupt:
+        status = "interrupted"
+        raise
+    finally:
+        run.log_event(
+            attempt=attempt,
+            setup=status,
+            setup_seconds=round(time.monotonic() - started, 3),
+        )
+
+
 def run_scenario(path: Path, keep: bool = False, image: str | None = None, no_build: bool = False,
                  result: dict | None = None) -> bool:
     """One run of the scenario; whether all steps passed. `result`, when given, is filled as the run
@@ -1198,35 +1223,52 @@ def run_scenario(path: Path, keep: bool = False, image: str | None = None, no_bu
     if data.get("usbvfiod"):
         # Before the build: a scenario that needs the controller should not build its product to learn it is missing.
         usbvfiod.check()
-    artifacts, built = _build(data, base, skip=no_build)
+    build: dict = {}
+    artifacts, built = _build(data, base, skip=no_build, timings=build)
+    if built:
+        build["build"] = built
     result["built"] = True
     agent, _ = runs.agent_process()
-    run = runs.up(spec, label=f"scenario {base.name}/{path.name}" + (f" ({agent})" if agent else ""),
-                  displays=data.get("displays", 1), usbvfiod=bool(data.get("usbvfiod")))
+    run = runs.up(
+        spec,
+        label=f"scenario {base.name}/{path.name}" + (f" ({agent})" if agent else ""),
+        displays=data.get("displays", 1),
+        usbvfiod=bool(data.get("usbvfiod")),
+        source="scenario",
+    )
     print(f"run {run.id} ({spec.name})", flush=True)
     result.update(run=run.id, cold=run.domain == f"desk-{run.id}", steps=[])
     ok, brun = True, None
     try:
-        if data.get("displays", 1) > 1:
-            monitors.arrange(run)
-        if bspec:
-            brun = runs.up(bspec, label=f"scenario {base.name}/{path.name}: browser for {run.id}")
-            run.log_event(browser_run=brun.id)
-            print(f"browser run {brun.id} ({bspec.name})", flush=True)
-        if data.get("record"):
-            record.start(run)
-        attempt = _start_attempt(run, path, data,
-                                 start="cold" if result["cold"] else "warm", **({"build": built} if built else {}))
-        _copy_artifacts(run, spec, artifacts)
-        if artifacts and spec.family != "windows":
-            # --from must restore the same files even if a newer one now matches a glob.
-            (run.dir / "artifacts.json").write_text(json.dumps([str(f.absolute()) for f in artifacts]))
-        for d in data.get("disks", []):
-            disks.add(run, *disks.parse(d))
-        for device in data.get("usb", []):
-            usb.add(run, device)
-        # The run's end (evidence.finish) stops and collects whatever is still open, failure or not.
-        _observe_before(run, path, data)
+        with _setup(
+            run, path, data, start="cold" if result["cold"] else "warm", **build
+        ) as attempt:
+            if data.get("displays", 1) > 1:
+                monitors.arrange(run)
+            if bspec:
+                brun = runs.up(
+                    bspec,
+                    label=f"scenario {base.name}/{path.name}: browser for {run.id}",
+                    source="browser",
+                )
+                run.log_event(
+                    browser_run=brun.id, browser_startup=evidence.startup(brun)
+                )
+                print(f"browser run {brun.id} ({bspec.name})", flush=True)
+            if data.get("record"):
+                record.start(run)
+            _copy_artifacts(run, spec, artifacts)
+            if artifacts and spec.family != "windows":
+                # --from must restore the same files even if a newer one now matches a glob.
+                (run.dir / "artifacts.json").write_text(
+                    json.dumps([str(f.absolute()) for f in artifacts])
+                )
+            for d in data.get("disks", []):
+                disks.add(run, *disks.parse(d))
+            for device in data.get("usb", []):
+                usb.add(run, device)
+            # The run's end (evidence.finish) stops and collects whatever is still open, failure or not.
+            _observe_before(run, path, data)
         ok = _run_steps(run, runs.spec_for(run), data, attempt=attempt, observed=observations(path, data), base=base,
                         machine=_Browser(brun, run) if brun else None, outcomes=result["steps"], artifacts=artifacts)
     finally:
@@ -1386,11 +1428,15 @@ def continue_scenario(path: Path, run, first: int, image: str | None = None) -> 
             raise DeskError(f"run {run.id} has no browser machine; run the scenario whole (it starts one)")
         machine = _Browser(runs.resolve(bid), run)
     data = for_image(data, spec.name)
-    attempt = _start_attempt(run, path, data, first=first)
-    if first == 1:
-        _observe_before(run, path, data)
-    manifest = run.dir / "artifacts.json"
-    artifacts = [Path(p) for p in json.loads(manifest.read_text())] if manifest.is_file() else []
+    with _setup(run, path, data, first=first) as attempt:
+        if first == 1:
+            _observe_before(run, path, data)
+        manifest = run.dir / "artifacts.json"
+        artifacts = (
+            [Path(p) for p in json.loads(manifest.read_text())]
+            if manifest.is_file()
+            else []
+        )
     ok = _run_steps(run, runs.spec_for(run), data, first, attempt=attempt, observed=observations(path, data),
                     base=_base(path, data), machine=machine, artifacts=artifacts)
     print(f"steps {first}-{total} passed" if ok else "scenario FAILED")
@@ -1487,10 +1533,22 @@ def _run_steps(run, spec, data: dict, first: int = 1, observed: dict | None = No
                 if action == "shot":
                     run.log_event(attempt=attempt, shot_step=i, shot=detail)
                 passed = True
+            except KeyboardInterrupt:
+                # Not a result: --from must not be able to retain this step.
+                run.log_event(
+                    attempt=attempt,
+                    step=i,
+                    kind=action,
+                    outcome="interrupted",
+                    seconds=round(time.monotonic() - t0, 1),
+                )
+                raise
             except (StepFailed, DeskError, subprocess.TimeoutExpired, OSError, libvirt.libvirtError) as e:
                 detail, passed = str(e), False
                 if isinstance(e, a11y.TextMismatch):
                     extra["typing"] = "mismatch"
+                if isinstance(e, (guest.NoConnection, winagent.AgentGone)):
+                    extra["guest_unavailable"] = True
                 # Without the guest no step says anything about the product: desk's failure (exit 2).
                 if isinstance(e, guest.NoConnection):
                     unchecked = guest.NoConnection(f"{e}; {runs.host_state(target)}")
@@ -1525,6 +1583,9 @@ def _run_steps(run, spec, data: dict, first: int = 1, observed: dict | None = No
                 # soft: an independent check whose failure should not hide the ones after it.
                 if not step.get("soft"):
                     break
+    except KeyboardInterrupt:
+        run.log_event(attempt=attempt, interrupted=True)
+        raise
     finally:
         for each in (steps, on_browser[2] if on_browser else None):
             if each is None or not each.held:
