@@ -125,7 +125,7 @@ def encode(run) -> Path | None:
             # Out of the way: left in place, these frames would fail every later recording too.
             aside = d.with_name(f"rec-failed-{int(time.time())}")
             d.rename(aside)
-            run.log_event(record="stop", video=None, seconds=round(len(frames) / meta["fps"]))
+            run.log_event(record="stop", video=None, video_error=problem, seconds=round(len(frames) / meta["fps"]))
             raise DeskError(f"encoding the video failed: {problem}; its frames stay in {aside} while the run's "
                             "files are kept")
     run.log_event(record="stop", video=video.name if video else None,

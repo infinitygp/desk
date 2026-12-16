@@ -19,7 +19,22 @@ repeatable tests" and "Evidence report"); this file holds the reasons and the me
 
 `desk scenario run FILE` runs a repeatable end-to-end test described in TOML: build on the host,
 copy the artifacts in, start a run, steps with the same real input as the CLI (`desk/steps.py`),
-report with the steps in its timeline, exit code 0/1. Projects keep theirs in `test/desk/`.
+report with the steps in its timeline. Projects keep theirs in `test/desk/`.
+
+The runner records `outcome` in each `log.jsonl` step event when it knows the result:
+
+| `outcome` | Meaning |
+|---|---|
+| `passed` | The step succeeded (`ok: true`). |
+| `failed` | An expectation was not met (`ok: false`, exit 1), including a guest command returning 2 when 0 was expected. |
+| `not_checked` | Desk could not make the check (`ok: false`, exit 2). It stops even at a soft step. |
+| `skipped` | `only` left the step out (`skipped` says why, no `ok`). |
+
+`detail` gives the reason. An older `ok: false` without a category stays unclassified:
+the report never guesses from the message. An interrupted attempt has missing step numbers,
+not a failed step for the interruption (Ctrl-C exits 130). A completed run with no failures
+exits 0. If a soft failure precedes a technical stop, the report shows both and the run is
+`NOT CHECKED`, as in the summaries of `--all` and `--repeat`.
 
 `--from N` runs steps N.. in a run left by `--keep`, to try a fixed step again without the ones
 before it. The timeline keeps every attempt. The summary starts over at each attempt, carrying
@@ -169,6 +184,12 @@ next.
   from.
 
 What the guest could not be asked about says "NOT CHECKED" instead of counting nothing.
+These automatic checks are independent of the scenario result. So is missing evidence:
+the timeline names a missing output or screenshot instead of linking a file the report
+does not have. `output_error` records a failed write; `shot_step` and `attempt` tie a
+scenario screenshot or its `shot_error` to the step. Copy errors are kept in
+`copy-errors.txt` and the run's files are retained. A recording that ended without a video
+is noted only when recording was attempted.
 
 A run with the usbvfiod controller says in "Found automatically" whether its server runs or has
 ended (and that the VM may have gone with it), how many warnings and errors its log has, and the

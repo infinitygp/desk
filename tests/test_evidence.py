@@ -133,6 +133,130 @@ class ScenarioAttempts(unittest.TestCase):
         with mock.patch.object(evidence, "REPORTS", self.root / "reports"):
             return (evidence.collect(self.run) / "report.md").read_text()
 
+    def execute(self, steps, code, *options):
+        from desk import cli, scenario
+
+        path = self.root / "check.toml"
+        path.write_text('image = "fedora-44-gnome"\nimages = ["arch-gnome"]\n' + steps)
+        with (
+            mock.patch.object(scenario.runs, "up", return_value=self.run),
+            mock.patch.object(scenario.runs, "spec_for", return_value=scenario.load_image(self.run.image)),
+            mock.patch.object(scenario.evidence, "finish", return_value=(None, [])),
+            mock.patch.object(scenario.display, "screenshot", side_effect=DeskError("VM gone")),
+            mock.patch("sys.stdout") as out, mock.patch("sys.stderr"),
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            cli.main(["scenario", "run", str(path), *options])
+        self.assertEqual(stopped.exception.code, code)
+        return "".join(c.args[0] for c in out.write.call_args_list)
+
+    def test_missing_element_and_missing_screenshot_are_separate(self):
+        with mock.patch("desk.a11y.snapshot", return_value={"nodes": [], "tops": [], "truncated": False}), \
+                mock.patch("desk.a11y.explain_missing", return_value=""), mock.patch("desk.steps.time.sleep"):
+            self.execute('[[step]]\nexpect = "Done"\ntimeout = 0.01\n', 1)
+        self.assertEqual(self.events[1]["outcome"], "failed")
+        md = self.report()
+        self.assertIn("result: FAILED,", md)
+        self.assertIn("failed at step 1 (expect Done): element 'Done' did not appear", md)
+        self.assertIn("missing screenshot for step 1: VM gone", md)
+        self.assertNotIn("missing recording", md)
+
+    def test_unread_tree_after_soft_failure_stops_the_run(self):
+        with mock.patch("desk.a11y.snapshot", side_effect=DeskError("bus unavailable")), \
+                mock.patch("desk.steps.time.sleep"), mock.patch("desk.guest.ssh_run",
+                    return_value=subprocess.CompletedProcess([], 2, b"", b"")):
+            said = self.execute('[[step]]\nexec = "test"\nsoft = true\n[[step]]\nexpect = "Done"\ntimeout = 0.01\n', 2)
+        self.assertIn("NOT CHECKED", said)
+        self.assertEqual([e["outcome"] for e in self.events if "step" in e], ["failed", "not_checked"])
+        md = self.report()
+        self.assertIn("result: NOT CHECKED", md)
+        self.assertIn("failed at step 1 (exec test): exit 2 (expected 0)", md)
+        self.assertIn("not checked at step 2 (expect Done): the accessibility tree", md)
+        self.assertIn("bus unavailable", md)
+        self.assertIn("step 2 NOT CHECKED", md)
+        self.assertNotIn("step 2 FAILED", md)
+
+    def test_all_keeps_both_reasons_and_guest_exit_two_is_a_finding(self):
+        from desk import guest
+
+        with mock.patch("desk.guest.ssh_run", side_effect=[subprocess.CompletedProcess([], 2, b"", b""),
+                                                          guest.NoConnection("SSH lost")]), \
+                mock.patch("desk.runs.host_state", return_value="VM gone"):
+            said = self.execute('[[step]]\nexec = "test"\n', 1, "--all")
+        summary = said.split("on 2 images:")[-1]
+        self.assertIn("FAILED at step 1: exit 2 (expected 0)", summary)
+        self.assertIn("NOT CHECKED: step 1: SSH lost; VM gone", summary)
+        self.assertIn("not checked at step 1 (exec test): SSH lost; VM gone", self.report())
+
+    def test_missing_files_leave_available_output_and_result_intact(self):
+        with mock.patch("desk.guest.ssh_run", side_effect=[subprocess.CompletedProcess([], rc, b"saved", b"")
+                                                          for rc in (0, 2)]):
+            self.execute('[[step]]\nexec = "one"\n[[step]]\nexec = "two"\n', 1)
+        kept, gone = [e["output_file"] for e in self.events if "output_file" in e]
+        (self.root / gone).unlink()
+        self.run.log_event(shot="gone.png", shot_step=2)
+        md = self.report()
+        self.assertIn("result: FAILED,", md)
+        self.assertIn(f"[output]({kept})", md)
+        self.assertNotIn(f"[output]({gone})", md)
+        self.assertIn(f"missing output: `{gone}`", md)
+        self.assertIn("missing screenshot for step 2: `shots/gone.png`", md)
+
+    def test_interruption_after_four_of_eight(self):
+        with mock.patch("desk.scenario._step", side_effect=[""] * 4 + [KeyboardInterrupt()]):
+            self.execute('[[step]]\nexec = "true"\n' * 8, 130)
+        md = self.report()
+        self.assertIn("result: INCOMPLETE, 4 of 8 steps passed", md)
+        self.assertIn("steps not checked for this version: 5-8", md)
+        self.assertNotIn("failed at step", md)
+
+    def test_legacy_failure_does_not_infer_category_from_detail(self):
+        self.run.log_event(scenario="old.toml", steps=1)
+        self.run.log_event(step=1, action="check", ok=False, detail="no SSH connection", seconds=1)
+        md = self.report()
+        self.assertIn("result: FAILED (unclassified)", md)
+        self.assertIn("step 1 FAILED (unclassified): check (1 s) → no SSH connection", md)
+
+    def test_partial_output_after_ssh_timeout_is_not_a_guest_exit_code(self):
+        timeout = subprocess.TimeoutExpired("ssh", 31, output=b"working")
+        with mock.patch("desk.guest.ssh_run", side_effect=timeout), \
+                mock.patch("desk.runs.host_state", return_value="VM running"):
+            self.execute('[[step]]\nexec = "test"\nrc = 124\ntimeout = 1\n', 2)
+        md = self.report()
+        self.assertIn("result: NOT CHECKED", md)
+        self.assertIn("SSH did not return", md)
+        self.assertIn("[output](step-output/", md)
+
+    def test_copy_error_keeps_other_files_and_the_reason(self):
+        shots = self.root / "shots"
+        shots.mkdir()
+        (shots / "good.png").write_bytes(b"image")
+        (shots / "gone.png").symlink_to(shots / "missing")
+        for name in ("good.png", "gone.png"):
+            self.run.log_event(shot=str(shots / name))
+        md = self.report()
+        self.assertIn("![good.png](shots/good.png)", md)
+        self.assertIn("missing screenshot: `shots/gone.png` [Errno 2]", md)
+
+    def test_output_write_error_does_not_replace_an_assertion(self):
+        answer = subprocess.CompletedProcess([], 2, b"partial output", b"")
+        with mock.patch("desk.guest.ssh_run", return_value=answer), \
+                mock.patch("desk.scenario._save_output", side_effect=OSError("quota exceeded")):
+            self.execute('[[step]]\nexec = "test"\n', 1)
+        md = self.report()
+        self.assertIn("result: FAILED,", md)
+        self.assertIn("exit 2 (expected 0)", md)
+        self.assertIn("partial output", md)
+        self.assertIn("missing output: quota exceeded", md)
+
+    def test_missing_video_is_independent_of_the_checks(self):
+        self.start([{"exec": "true"}])
+        self.step(1)
+        self.run.log_event(record="stop", video=None, video_error="encoder timed out")
+        md = self.report()
+        self.assertIn("result: passed, 1 of 1 steps passed", md)
+        self.assertIn("missing recording: encoder timed out", md)
+
     def test_second_file_starts_over_but_keeps_history(self):
         self.start([{"exec": "true"}] * 246)
         for i in range(1, 247):

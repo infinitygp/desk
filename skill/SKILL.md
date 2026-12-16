@@ -199,6 +199,13 @@ for a warning. On macOS the report lists `.ips` crashes, unified log errors and 
 installs instead (see [macos.md](macos.md)). `NOT CHECKED` means desk could not complete a check:
 say which evidence was missing and why.
 
+Read **Scenario** separately from the automatic guest checks. `FAILED` means an expectation
+was not met (exit 1), `NOT CHECKED` that desk could not check it (exit 2), and `INCOMPLETE`
+that steps are missing, for example after Ctrl-C (exit 130). `only` skips count separately.
+In `log.jsonl` use the step's `outcome` (`passed`, `failed`, `not_checked`, `skipped`):
+`ok: false` alone in older logs does not say which kind of failure it was. A missing
+screenshot or output is noted in the timeline without changing that result.
+
 If `desk ls` says **incomplete observation** (`needs_recovery` in JSON), the VM is stopped.
 The run and its reports stay through `desk gc` and `desk up`. [Recover the files](observe.md#recovery)
 before using `desk down ID --recovered` to delete the run.

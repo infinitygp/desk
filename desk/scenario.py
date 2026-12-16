@@ -21,6 +21,8 @@ from functools import partial
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
+import libvirt
+
 from . import a11y, browser, clock, disks, display, evidence, guest, hubs, monitors, record, runs, usb, usbvfiod, winagent
 from .config import DeskError, NotDone, blocks, derived_from, load_image, parse_name
 from .steps import Steps
@@ -662,11 +664,8 @@ def _shell(run, spec, step: dict, as_root: bool, capture=None) -> str:
     def once(attempt: float) -> tuple[subprocess.CompletedProcess, bool]:
         # Stopped in the guest when its time is up, as `desk exec` does: one that hangs would
         # otherwise go on running there under the steps that follow.
-        try:
-            return guest.ssh_run(run.ssh_port, user, guest.command(spec, [command], limit=attempt), capture=True,
-                                 timeout=attempt + 30), False
-        except subprocess.TimeoutExpired as e:
-            return subprocess.CompletedProcess([], 124, e.stdout or b"", e.stderr or b""), True
+        return guest.ssh_run(run.ssh_port, user, guest.command(spec, [command], limit=attempt), capture=True,
+                             timeout=attempt + 30), False
 
     return _checked_command(step, once, lambda r: guest.lost(r, run.ssh_port, user, f"step {command[:60]!r}"), capture)
 
@@ -689,7 +688,7 @@ def _host(run, spec, steps: Steps, step: dict, capture=None) -> str:
         except subprocess.TimeoutExpired as e:
             r, stopped = subprocess.CompletedProcess(argv, 124, e.stdout or b"", e.stderr or b""), True
         except OSError as e:
-            raise DeskError(f"host step: cannot run {argv[0]}: {e.strerror}") from None
+            raise NotDone(f"host step: cannot run {argv[0]}: {e.strerror}") from None
         last["r"] = r
         return r, stopped
 
@@ -706,7 +705,9 @@ def _substituted(step: dict, saved: dict[str, str]) -> dict:
         if isinstance(v, str):
             def value(m):
                 if m[1] not in saved:
-                    raise DeskError(f"{{{m[1]}}} has no value: the host step that saves it did not run here")
+                    raise NotDone(
+                        f"{{{m[1]}}} has no value: the host step that saves it did not run here"
+                    )
                 return saved[m[1]]
             return SAVED.sub(value, v)
         return [one(x) for x in v] if isinstance(v, list) else v
@@ -726,13 +727,10 @@ def _gui_waited(run, spec, step: dict, argv: list[str], env: dict[str, str], cap
             out, err = ((reply.get(k) or "").encode() for k in ("stdout", "stderr"))
             stopped = bool(reply.get("timeout"))
             return subprocess.CompletedProcess([], 124 if stopped else int(reply.get("code", 1)), out, err), stopped
-        try:
-            # systemd stops it (RuntimeMaxSec) when its time is up.
-            return guest.ssh_run(run.ssh_port, run.user,
-                                 guest.remote_command(argv, gui=True, wait=True, env=env, limit=attempt),
-                                 capture=True, timeout=attempt + 30), False
-        except subprocess.TimeoutExpired as e:
-            return subprocess.CompletedProcess([], 124, e.stdout or b"", e.stderr or b""), True
+        # systemd stops it (RuntimeMaxSec) when its time is up.
+        return guest.ssh_run(run.ssh_port, run.user,
+                             guest.remote_command(argv, gui=True, wait=True, env=env, limit=attempt),
+                             capture=True, timeout=attempt + 30), False
 
     return _checked_command(step, once, None if run.agent_port else
                             lambda r: guest.lost(r, run.ssh_port, run.user, f"step {argv[0][:60]!r}"), capture)
@@ -748,14 +746,20 @@ def _checked_command(step: dict, once, lost, capture=None) -> str:
     while True:
         attempt = max(5, deadline - time.monotonic()) if step.get("until") else limit
         start = time.monotonic()
-        r, stopped = once(attempt)
+        try:
+            r, stopped = once(attempt)
+        except subprocess.TimeoutExpired as e:
+            # SSH outlived the guest's own limit. Partial output is evidence, not an exit code.
+            if capture:
+                capture(e)
+            raise guest.NoConnection(f"SSH did not return the command's result within {e.timeout:.0f}s") from e
         # Windows ends its lines with \r\n, and an expected output of several lines has \n.
         out, err = (b.decode(errors="replace").replace("\r\n", "\n") for b in (r.stdout, r.stderr))
         problem = None
         if r.returncode != step.get("rc", 0) and (stopped or time.monotonic() - start >= attempt):
             problem = f"still running after {attempt:.0f}s, stopped"
         elif r.returncode != step.get("rc", 0):
-            problem = f"exit {r.returncode}"
+            problem = f"exit {r.returncode} (expected {step.get('rc', 0)})"
         elif "output" in step and step["output"] not in out:
             problem = f"output lacks {step['output']!r}"
         if problem is None or not step.get("until") or time.monotonic() + 2 > deadline:
@@ -1005,7 +1009,6 @@ def _shot(run, spec, steps: Steps, step: dict, capture=None) -> str:
     png, _ = display.wait_stable(run.dom(), timeout=3)
     path = run.next_shot_path(step["shot"])
     path.write_bytes(png)
-    run.log_event(shot=str(path))
     return str(path)
 
 
@@ -1227,6 +1230,24 @@ def run_scenario(path: Path, keep: bool = False, image: str | None = None, no_bu
     return ok
 
 
+def _summary(row: dict) -> str:
+    """Keep the reason even for a step that failed in every run."""
+    steps = row.get("steps", [])
+    if "why" in row:
+        where = next(
+            (f"step {s['step']}: " for s in steps if s["outcome"] == "not_checked"), ""
+        )
+        return f"NOT CHECKED: {where}{row['why']}"
+    if row["ok"]:
+        return "passed"
+    failures = []
+    for step in steps:
+        if step["outcome"] == "failed":
+            reason = step["detail"].partition("\n")[0]
+            failures.append(f"step {step['step']}: {reason}")
+    return "FAILED" + (" at " + "; ".join(failures) if failures else "")
+
+
 def run_all(path: Path, keep: bool = False, no_build: bool = False) -> int:
     """The scenario on its image and then on each of `images`, one after the other (desk up waits for
     room on the host anyway, and the output of several would interleave). The exit code: 1 when any
@@ -1234,22 +1255,25 @@ def run_all(path: Path, keep: bool = False, no_build: bool = False) -> int:
     run or finish one; 0 only when every image passed."""
     data = load(path)
     images = [data["image"], *data.get("images", [])]
-    results: list[tuple[str, str]] = []
+    results: dict[str, dict] = {}
     for name in images:
         print(f"== {name}", flush=True)
+        row: dict = {}
         try:
-            ok = run_scenario(path, keep=keep, image=name, no_build=no_build)
-            results.append((name, "passed" if ok else "FAILED"))
+            row["ok"] = run_scenario(
+                path, keep=keep, image=name, no_build=no_build, result=row
+            )
         except DeskError as e:
             print(f"desk: {e}", flush=True)
-            results.append((name, f"NOT CHECKED: {e}"))
+            row["why"] = str(e)
+        results[name] = row
     width = max(map(len, images))
     print(f"scenario {path.name} on {len(images)} images:")
-    for name, said in results:
-        print(f"  {name:<{width}}  {said}")
-    if any(said == "FAILED" for _, said in results):
+    for name, row in results.items():
+        print(f"  {name:<{width}}  {_summary(row)}")
+    if any(row.get("ok") is False for row in results.values()):
         return 1
-    unchecked = [name for name, said in results if said.startswith("NOT CHECKED")]
+    unchecked = [name for name, row in results.items() if "why" in row]
     if unchecked:
         print(f"desk: not checked on {', '.join(unchecked)}: see above for why", file=sys.stderr)
         return 2
@@ -1278,11 +1302,8 @@ def run_repeat(path: Path, times: int, image: str | None = None, no_build: bool 
     width = max(len(r.get("run", "-")) for r in rows)
     print(f"scenario {path.name} {times} times:")
     for k, r in enumerate(rows, 1):
-        failed = next((i for i, _, passed, _, _ in r.get("steps", []) if passed is False), None)
-        said = (("passed" if r["ok"] else "FAILED" + (f" at step {failed}" if failed else ""))
-                if "ok" in r else f"NOT CHECKED: {r['why']}")
         start = "-" if "cold" not in r else "cold" if r["cold"] else "warm"
-        print(f"  run {k}  {r.get('run', '-'):<{width}}  {start:<4}  {said}")
+        print(f"  run {k}  {r.get('run', '-'):<{width}}  {start:<4}  {_summary(r)}")
     if counted:
         _repeat_steps(counted)
     print(f"{len(counted)} of {times} runs counted, {times - len(counted)} not checked")
@@ -1299,10 +1320,13 @@ def _repeat_steps(counted: list[dict]) -> None:
     labels: dict[int, str] = {}
     ran: dict[int, list[tuple[str, bool, str, float]]] = {}
     for r in counted:
-        for i, label, passed, detail, seconds in r["steps"]:
-            labels[i] = label
-            if passed is not None:  # None: skipped on this image
-                ran.setdefault(i, []).append((r["run"], passed, detail, seconds))
+        for step in r["steps"]:
+            i = step["step"]
+            labels[i] = step["action"]
+            if step["outcome"] in ("passed", "failed"):
+                ran.setdefault(i, []).append(
+                    (r["run"], step["ok"], step["detail"], step["seconds"])
+                )
     print("steps:")
     for i in sorted(labels):
         got = ran.get(i, [])
@@ -1373,9 +1397,8 @@ def _run_steps(run, spec, data: dict, first: int = 1, observed: dict | None = No
                base: Path | None = None, machine: _Browser | None = None,
                outcomes: list | None = None, artifacts: list[Path] | None = None, attempt: str = "") -> bool:
     """Steps `first`.. in order, stopping at the first failure that is not soft; whether all passed.
-    With a browser machine, the steps that are not GUEST_ACTIONS go to it. Each step is appended to
-    `outcomes` as (index, label, passed, detail, seconds); a skipped one has passed None and its
-    reason as detail."""
+    With a browser machine, the steps that are not GUEST_ACTIONS go to it. The summary and the
+    log get the same step events."""
     from .observe import ObserveError
 
     ok = True
@@ -1389,11 +1412,17 @@ def _run_steps(run, spec, data: dict, first: int = 1, observed: dict | None = No
     if machine is not None:
         on_browser = (machine, runs.spec_for(machine._run))
         on_browser += (Steps(on_browser[1], machine),)
+
+    def log(**event):
+        run.log_event(attempt=attempt, **event)
+        outcomes.append(event)
+
     def capture(index, files, result):
         try:
             path = _save_output(run, index, result)
         except OSError as e:
-            raise NotDone(f"could not save output of step {index}: {e}") from e
+            files["output_error"] = str(e)
+            return
         if path:
             files["output_file"] = path
 
@@ -1406,12 +1435,11 @@ def _run_steps(run, spec, data: dict, first: int = 1, observed: dict | None = No
             if "only" in step and not is_for(step, spec.name):
                 # Logged and shown, never counted as passed.
                 why = f"only on {', '.join(step['only'])}"
-                run.log_event(attempt=attempt, step=i, action=label, kind=action, skipped=why)
-                outcomes.append((i, label, None, why, 0.0))
+                log(step=i, action=label, kind=action, outcome="skipped", skipped=why)
                 print(f"SKIP  {i:>2}. {label[:60]:<60}         {why}", flush=True)
                 continue
             t0 = time.monotonic()
-            lost = None
+            unchecked = None
             files = {}
 
             target, tspec, tsteps = on_browser if on_browser and action not in GUEST_ACTIONS else (run, spec, steps)
@@ -1420,22 +1448,28 @@ def _run_steps(run, spec, data: dict, first: int = 1, observed: dict | None = No
                 if action == "open":
                     step = {**step, "open": _guest_url(step["open"], run, machine)}
                 detail = _step(target, tspec, tsteps, step, partial(capture, i, files))
+                if action == "shot":
+                    run.log_event(attempt=attempt, shot_step=i, shot=detail)
                 passed = True
-            except (StepFailed, DeskError, subprocess.TimeoutExpired) as e:
+            except (StepFailed, DeskError, subprocess.TimeoutExpired, OSError, libvirt.libvirtError) as e:
                 detail, passed = str(e), False
                 # Without the guest no step says anything about the product: desk's failure (exit 2).
                 if isinstance(e, guest.NoConnection):
-                    lost = guest.NoConnection(f"{e}; {runs.host_state(run)}")
-                    detail = str(lost)
+                    unchecked = guest.NoConnection(f"{e}; {runs.host_state(target)}")
+                    detail = str(unchecked)
                 elif isinstance(e, (browser.Unchecked, ObserveError, winagent.AgentGone, NotDone)):
-                    lost = e  # a check desk could not make (or ask the session) says nothing about the product either
+                    unchecked = e
+                elif isinstance(e, (subprocess.TimeoutExpired, OSError, libvirt.libvirtError)) or action == "shot":
+                    unchecked = NotDone(detail)
             seconds = round(time.monotonic() - t0, 1)
-            run.log_event(attempt=attempt, step=i, action=label, kind=action, ok=passed, detail=detail,
-                          seconds=seconds, **files)
-            outcomes.append((i, label, passed, detail, seconds))
+            outcome = "passed" if passed else "not_checked" if unchecked else "failed"
+            log(step=i, action=label, kind=action, outcome=outcome, ok=passed, detail=detail, seconds=seconds, **files)
             head, *rest = detail.splitlines() or [""]
-            print(f"{'PASS' if passed else 'FAIL'}  {i:>2}. {label[:60]:<60} {time.monotonic() - t0:5.1f}s  "
-                  f"{head[:100]}", flush=True)
+            mark = "PASS" if passed else "NOT CHECKED" if unchecked else "FAIL"
+            print(
+                f"{mark}  {i:>2}. {label[:60]:<60} {seconds:5.1f}s  {head[:100]}",
+                flush=True,
+            )
             if not passed and rest:
                 # A command's error is usually at the end of its output.
                 print("\n".join(f"        {line}" for line in rest), flush=True)
@@ -1444,11 +1478,12 @@ def _run_steps(run, spec, data: dict, first: int = 1, observed: dict | None = No
                 try:
                     shot = run.next_shot_path(f"failed-step-{i}")
                     shot.write_bytes(display.screenshot(target.dom()))
-                    run.log_event(shot=str(shot))
-                except DeskError:
-                    pass  # the VM itself is gone; the report says so
-                if lost:
-                    raise lost
+                except Exception as e:  # noqa: BLE001 - a screenshot must not replace the step's result
+                    run.log_event(attempt=attempt, shot_step=i, shot_error=str(e) or type(e).__name__)
+                else:
+                    run.log_event(attempt=attempt, shot_step=i, shot=str(shot))
+                if unchecked:
+                    raise unchecked
                 # soft: an independent check whose failure should not hide the ones after it.
                 if not step.get("soft"):
                     break

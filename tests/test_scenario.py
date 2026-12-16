@@ -1198,7 +1198,7 @@ class SeveralImages(unittest.TestCase):
                 mock.patch("sys.stdout") as out:
             self.assertTrue(scenario._run_steps(run, spec, data, attempt="a"))
         self.assertEqual(step.call_count, 2)
-        self.assertIn(mock.call(attempt="a", step=2, action="key alt+f4", kind="key", skipped="only on kde"),
+        self.assertIn(mock.call(attempt="a", step=2, action="key alt+f4", kind="key", outcome="skipped", skipped="only on kde"),
                       run.log_event.call_args_list)
         self.assertRegex("".join(c.args[0] for c in out.write.call_args_list), r"SKIP   2\. key alt\+f4 .*only on kde")
 
@@ -1222,15 +1222,15 @@ class SeveralImages(unittest.TestCase):
         self.assertEqual(self.run_all([True, DeskError("no SSH connection"), True])[0], 2)
 
 
-def passed(i: int, label: str, seconds: float = 0.1) -> tuple:
-    return (i, label, True, "", seconds)
+def passed(i: int, label: str, seconds: float = 0.1) -> dict:
+    return dict(step=i, action=label, outcome="passed", ok=True, detail="", seconds=seconds)
 
 
-def failed(i: int, label: str, detail: str, seconds: float = 0.1) -> tuple:
-    return (i, label, False, detail, seconds)
+def failed(i: int, label: str, detail: str, seconds: float = 0.1) -> dict:
+    return dict(step=i, action=label, outcome="failed", ok=False, detail=detail, seconds=seconds)
 
 
-def a_run(run_id: str, *steps: tuple, cold: bool = False, built: bool = True, error: str | None = None) -> dict:
+def a_run(run_id: str, *steps: dict, cold: bool = False, built: bool = True, error: str | None = None) -> dict:
     return {"run": run_id, "cold": cold, "steps": list(steps), "built": built, "error": error}
 
 
@@ -1251,7 +1251,7 @@ class RepeatedRuns(unittest.TestCase):
             result.update({k: v for k, v in one.items() if k != "error" and (k != "built" or v)})
             if one["error"]:
                 raise DeskError(one["error"])
-            return all(passed is not False for _, _, passed, _, _ in one["steps"])
+            return all(s.get("ok") is not False for s in one["steps"])
 
         out, err = io.StringIO(), io.StringIO()
         with mock.patch("desk.scenario.run_scenario", side_effect=fake), contextlib.redirect_stdout(out), \
@@ -1284,7 +1284,7 @@ class RepeatedRuns(unittest.TestCase):
             a_run("d", passed(1, "exec true"), failed(2, "click Close", "no element Close\nfocused: Files")),
         ])
         self.assertEqual((code, err), (1, ""))
-        self.assertRegex(said, r"run 2  b  warm  FAILED at step 2")
+        self.assertRegex(said, r"run 2  b  warm  FAILED at step 2: no element Close")
         # The step after the failed one ran in two of the four runs only.
         self.assertRegex(said, r"3\. last +passed 2 of 2")
         self.assertRegex(said, r"2\. click Close +passed 2 of 4, 0\.1s to 2\.5s")
@@ -1295,13 +1295,13 @@ class RepeatedRuns(unittest.TestCase):
 
     def test_a_run_desk_could_not_finish_is_not_counted(self):
         # Its half-run steps, a failed one among them, say nothing about the product.
-        lost = a_run("b", passed(1, "exec true"), failed(2, "click Close", "no SSH connection"), cold=True,
+        lost = a_run("b", passed(1, "exec true"), dict(step=2, outcome="not_checked", ok=False), cold=True,
                      error="no SSH connection to the guest")
         code, said, err, seen = self.repeat([self.clean("a"), lost, self.clean("c")])
         self.assertEqual(code, 2)
         self.assertEqual(seen, [False, True, True])
         self.assertIn("desk: no SSH connection to the guest", said)
-        self.assertRegex(said, r"run 2  b  cold  NOT CHECKED: no SSH connection to the guest")
+        self.assertRegex(said, r"run 2  b  cold  NOT CHECKED: step 2: no SSH connection to the guest")
         self.assertRegex(said, r"2\. click Close +passed 2 of 2")
         self.assertIn("no step both passed and failed", said)
         self.assertIn("2 of 3 runs counted, 1 not checked", said)
@@ -1332,7 +1332,7 @@ class RepeatedRuns(unittest.TestCase):
         self.assertIn("only 0 of 2 runs were counted", err)
 
     def test_a_skipped_step_is_shown_as_skipped_and_never_as_passed(self):
-        skipped = (2, "click Close", None, "only on kde", 0.0)
+        skipped = dict(step=2, action="click Close", outcome="skipped", skipped="only on kde")
         code, said, _, _ = self.repeat([a_run("a", passed(1, "exec true"), skipped, passed(3, "last")),
                                         a_run("b", passed(1, "exec true"), skipped, passed(3, "last"))])
         self.assertEqual(code, 0)
@@ -1364,8 +1364,8 @@ class RebootArtifacts(unittest.TestCase):
                     outcomes=outcomes,
                 )
         self.assertEqual(len(outcomes), 1)
-        self.assertFalse(outcomes[0][2])
-        self.assertIn("second.txt", outcomes[0][3])
+        self.assertEqual(outcomes[0]["outcome"], "not_checked")
+        self.assertIn("second.txt", outcomes[0]["detail"])
 
     def test_no_copy_on_windows_or_without_artifacts(self):
         for family, files in (("windows", [Path("artifact")]), ("linux", [])):
@@ -1397,14 +1397,15 @@ class StepLog(unittest.TestCase):
                 mock.patch("desk.scenario.Steps"), mock.patch("desk.scenario.display"), mock.patch("sys.stdout"):
             self.assertFalse(scenario._run_steps(run, spec, data, outcomes=got, attempt="a"))
         calls = run.log_event.call_args_list
-        self.assertIn(mock.call(attempt="a", step=1, action="exec true", kind="exec", ok=True, detail="fine", seconds=mock.ANY),
+        self.assertIn(mock.call(attempt="a", step=1, action="exec true", kind="exec", outcome="passed",
+                                ok=True, detail="fine", seconds=mock.ANY),
                       calls)
-        self.assertIn(mock.call(attempt="a", step=2, action="key alt+f4", kind="key", skipped="only on kde"), calls)
+        self.assertIn(mock.call(attempt="a", step=2, action="key alt+f4", kind="key", outcome="skipped",
+                                skipped="only on kde"), calls)
         # The name is the label; the kind stays the action.
         self.assertIn(mock.call(attempt="a", step=3, action="close it", kind="click", ok=False, detail="no element\nmore",
-                                seconds=mock.ANY), calls)
-        self.assertEqual(got, [(1, "exec true", True, "fine", mock.ANY), (2, "key alt+f4", None, "only on kde", 0.0),
-                               (3, "close it", False, "no element\nmore", mock.ANY)])
+                                outcome="failed", seconds=mock.ANY), calls)
+        self.assertEqual([mock.call(attempt="a", **s) for s in got], [c for c in calls if "step" in c.kwargs])
 
     def started(self, domain: str) -> tuple[mock.Mock, dict, mock.Mock]:
         run = mock.Mock(id="r1", domain=domain)

@@ -432,15 +432,33 @@ def _step_ranges(numbers: list[int]) -> str:
     return ", ".join(ranges)
 
 
+def _failure(outcomes: set) -> str:
+    # A technical stop excludes this run from --repeat, even after a soft failure.
+    if "not_checked" in outcomes:
+        return "NOT CHECKED"
+    if "failed" in outcomes:
+        return "FAILED"
+    return "FAILED (unclassified)"
+
+
 def collect(run, diff: bool = False) -> Path:
     """Write REPORTS/<run>/report.md with the timeline, guest problems and optional file changes."""
     out = REPORTS / run.id
     if out.exists():
         out = REPORTS / f"{run.id}-{int(time.time())}"
     out.mkdir(parents=True)
+    copy_errors: dict[Path, str] = {}
     for name in ("shots", "step-output"):
         if (run.dir / name).is_dir():
-            shutil.copytree(run.dir / name, out / name)
+            try:
+                shutil.copytree(run.dir / name, out / name)
+            except shutil.Error as e:
+                # copytree has tried the other files too. Do not link a partial copy.
+                for _, dest, error in e.args[0]:
+                    copy_errors[Path(dest)] = error
+    if copy_errors:
+        errors = "\n".join(f"{p.relative_to(out)}: {why}" for p, why in copy_errors.items())
+        (out / "copy-errors.txt").write_text(errors + "\n")
     for name in ("console.log", "log.jsonl"):
         if (run.dir / name).exists():
             shutil.copy(run.dir / name, out / name)
@@ -486,6 +504,8 @@ def collect(run, diff: bool = False) -> Path:
         # The other way a run starts: the same scenario may behave differently after each.
         md.append("- restored from the image's warm state")
     md.append("")
+    if copy_errors:
+        md += ["Some evidence could not be copied ([copy errors](copy-errors.txt)).", ""]
     events = _log(run)
     # Scenario steps; `desk clock --step` logged its step size as "step" before it had a name of its own.
     stepped = [ev for ev in events if "step" in ev and "ok" in ev]
@@ -504,7 +524,7 @@ def collect(run, diff: bool = False) -> Path:
                       if "build" in ev and ev.get("scenario") == scenario["scenario"]), None)
         if built:
             md.append(f"- build: {built}")
-        result = "FAILED" if failed else "INCOMPLETE" if missing else "passed"
+        result = _failure({ev.get("outcome") for ev in failed}) if failed else "INCOMPLETE" if missing else "passed"
         md.append(
             f"- result: {result}, {passed} of {total} steps passed"
             + (f", {skipped} skipped on {run.image} (only)" if skipped else "")
@@ -513,7 +533,8 @@ def collect(run, diff: bool = False) -> Path:
             md.append(f"- steps not checked for this version: {_step_ranges(missing)}")
         for ev in failed:
             first, _, rest = ev["detail"].partition("\n")
-            md.append(f"- failed at step {ev['step']} ({one_line(ev['action'])}): {first}"
+            what = "not checked" if ev.get("outcome") == "not_checked" else "failed"
+            md.append(f"- {what} at step {ev['step']} ({one_line(ev['action'])}): {first}"
                       + (f"\n\n```\n{rest}\n```\n" if rest else ""))
         md.append("")
     md.append("## Found automatically")
@@ -606,12 +627,19 @@ def collect(run, diff: bool = False) -> Path:
             if "build" in ev:
                 md.append(f"  - build: {ev['build']}")
         elif "step" in ev and "ok" in ev:
-            mark = "ok" if ev["ok"] else "FAILED"
+            mark = "ok" if ev["ok"] else _failure({ev.get("outcome")})
             detail = ev["detail"].split("\n", 1)[0]
             md.append(f"- {stamp} step {ev['step']} {mark}: {one_line(ev['action'])} ({ev['seconds']} s)"
                       + (f" → {detail}" if detail else ""))
-            if "output_file" in ev:
-                md[-1] += f" [output]({ev['output_file']})"
+            if "output_error" in ev:
+                md[-1] += f" — missing output: {ev['output_error']}"
+            elif "output_file" in ev:
+                path = ev["output_file"]
+                if out / path not in copy_errors and (out / path).is_file():
+                    md[-1] += f" [output]({path})"
+                else:
+                    why = copy_errors.get(out / path, "not found in the report")
+                    md[-1] += f" — missing output: `{path}` {why}"
         elif "step" in ev and "skipped" in ev:
             md.append(f"- {stamp} step {ev['step']} skipped: {one_line(ev['action'])} → {ev['skipped']}")
         elif "clock" in ev:
@@ -625,12 +653,20 @@ def collect(run, diff: bool = False) -> Path:
             md.append(f"- {stamp} {observed.timeline(ev)}")
         elif ev.get("record") == "start":
             md.append(f"- {stamp} recording started ({ev.get('fps')} fps)")
-        elif ev.get("record") == "stop" and ev.get("video"):
-            md.append(f"- {stamp} recording stopped: [{ev['video']}]({ev['video']}) ({ev['seconds']} s)")
-        elif "shot" in ev:
-            name = Path(ev["shot"]).name
-            if (out / "shots" / name).exists():
+        elif ev.get("record") == "stop":
+            if ev.get("video"):
+                md.append(f"- {stamp} recording stopped: [{ev['video']}]({ev['video']}) ({ev['seconds']} s)")
+            else:
+                md.append(f"- {stamp} missing recording: {ev.get('video_error', 'no video saved')}")
+        elif "shot" in ev or "shot_error" in ev:
+            name = Path(ev["shot"]).name if "shot" in ev else ""
+            shot = out / "shots" / name
+            if name and shot not in copy_errors and shot.is_file():
                 md.append(f"\n  ![{name}](shots/{name})\n")
+            else:
+                where = f" for step {ev['shot_step']}" if "shot_step" in ev else ""
+                why = ev.get("shot_error", f"`shots/{name}` " + copy_errors.get(shot, "not found in the report"))
+                md.append(f"- {stamp} missing screenshot{where}: {why}")
     (out / "report.md").write_text("\n".join(md) + "\n")
     return out
 
@@ -755,6 +791,9 @@ def finish(run, keep: bool = False, diff: bool = False, report: bool = True,
             if report and (stopped or run.live_domain() is not None):
                 try:
                     out = collect(run, diff=diff)
+                    if out and (out / "copy-errors.txt").is_file():
+                        unreported = True
+                        print(f"[desk] warning: incomplete report; the run's files stay in {run.dir}", file=sys.stderr)
                 except Exception as e:  # noqa: BLE001
                     unreported = True
                     print(f"[desk] warning: no report ({type(e).__name__}: {e}); the run's files stay in {run.dir}",
