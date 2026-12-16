@@ -338,3 +338,23 @@ bin/desk maintain --install-timer   # optional: weekly, Monday 03:00 (systemd us
 systemctl --user list-timers desk-maintain.timer
 journalctl --user -u desk-maintain  # output of the last runs
 ```
+
+### When the host is short of memory
+
+On a start by `desk-maintain.timer`, desk tries the other families before returning to a
+memory check that refused a start (too little available memory or swapping). It waits at least
+15 minutes between attempts, at most three retries per family. No retry starts more than an
+hour after that family's first refusal. Another install or selftest can use up that hour.
+The service's 12-hour limit still applies. The queue lives only for that run. Running
+`desk maintain` by hand does not schedule retries.
+
+`maintain/<date>/report.md` and the journal name the pending images, the reason and the
+earliest next attempt, even while desk waits. `desk image list` shows a skip separately from
+the last selftest. If time runs out the skip stays visible and maintenance exits 2 (1 if a
+selftest failed). A busy image lock or warm state, an install error and a failed selftest
+do not schedule retries.
+
+Desk resumes at the refused start, without repeating successful selftests. Before resuming it
+checks the selection, definitions and current builds again. A change cancels the retry. Only
+an unfinished build keeps its family's image locks while waiting, so garbage collection cannot
+remove it. The timer never forces a start or stops idle runs to make room.

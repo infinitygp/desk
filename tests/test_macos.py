@@ -1411,7 +1411,7 @@ class ColdAlways(unittest.TestCase):
                 mock.patch("desk.maintain.images.build", return_value="20261207-130000"), \
                 mock.patch("desk.maintain.images.warm") as warm, mock.patch("desk.maintain.images.promote") as promote, \
                 mock.patch("desk.selftest.run_selftest", return_value=True) as selftest:
-            maintain._family("macos-26", ["macos-26"], Path("/x"), False)
+            list(maintain._family("macos-26", ["macos-26"], Path("/x"), False, skipped={}, passed=set()))
         warm.assert_not_called()
         self.assertEqual(selftest.call_args.kwargs["spec"].base_version, "20261207-130000")
         promote.assert_called_once()

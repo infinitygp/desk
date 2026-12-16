@@ -457,6 +457,14 @@ def host_state(run: Run) -> str:
     return f"{vm}; host: {'; '.join(parts)}"
 
 
+class MemoryPressure(Busy):
+    """The host cannot start this guest now; a later memory check may admit it."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+        super().__init__(f"{reason} (desk down <id>, or --force)")
+
+
 def check_memory(spec: ImageSpec) -> None:
     need = spec.memory_mib + HOST_RESERVE_MIB
     avail = _mem_available_mib() - _promised_mib()
@@ -466,7 +474,7 @@ def check_memory(spec: ImageSpec) -> None:
         hint = f"; running desk VMs: {', '.join(running)}" if running else ""
         why = (f"{avail} MiB available, {need} MiB needed" if avail < need else
                f"the host is swapping: all tasks waited for memory {stall:.0f} % of the last minute")
-        raise Busy(f"not enough free memory for {spec.name}: {why}{hint} (desk down <id>, or --force)")
+        raise MemoryPressure(f"not enough free memory for {spec.name}: {why}{hint}")
 
 
 def _meta(warm_dir: Path) -> dict:
@@ -700,7 +708,7 @@ def holder_alive(run: Run) -> bool:
 
 def up(spec: ImageSpec, run_id: str | None = None, cold: bool = False, force: bool = False,
        displays: int = 1, resolution: tuple[int, int] | None = None, label: str | None = None,
-       shared_memory: bool = False, usbvfiod: bool = False) -> Run:
+       shared_memory: bool = False, usbvfiod: bool = False, unattended: bool = False) -> Run:
     from .maintain import check_usable
 
     if run_id is not None:
@@ -709,13 +717,15 @@ def up(spec: ImageSpec, run_id: str | None = None, cold: bool = False, force: bo
     screen, emulator = macos.screen(spec)
     for warning in check_usable(spec):
         print(f"[desk] warning: {warning}", file=sys.stderr)
-    ttl = idle_ttl()
-    if any(r.image == spec.name and r.idle() > ttl for r in all_runs()):
-        # An idle run of this image may hold the warm state this start restores (a restore keeps
-        # the saved UUID): it goes first, or this run would boot cold.
-        gc_idle()
-    else:
-        _gc_idle_in_background()
+    # Weekly maintenance has its own retry window and must not reclaim other runs.
+    if not unattended:
+        ttl = idle_ttl()
+        if any(r.image == spec.name and r.idle() > ttl for r in all_runs()):
+            # An idle run of this image may hold the warm state this start restores (a restore keeps
+            # the saved UUID): it goes first, or this run would boot cold.
+            gc_idle()
+        else:
+            _gc_idle_in_background()
     # Short of memory, wait in line for other runs to end (parallel scenarios) rather than fail;
     # the lock is let go meanwhile, as ending a run needs it too.
     deadline = time.monotonic() + MEMORY_WAIT
@@ -723,12 +733,13 @@ def up(spec: ImageSpec, run_id: str | None = None, cold: bool = False, force: bo
     while True:
         with ExitStack() as lock:
             lock.enter_context(state_lock())
-            gc()
+            if not unattended:
+                gc()
             try:
-                if not force:
+                if unattended or not force:
                     check_memory(spec)
             except DeskError as e:
-                if time.monotonic() > deadline:
+                if unattended or time.monotonic() > deadline:
                     raise
                 if not waiting:
                     print(f"[desk] {e}; waiting up to {MEMORY_WAIT // 60} min for other runs to end",

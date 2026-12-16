@@ -18,8 +18,10 @@ import sys
 import time
 import traceback
 import xml.etree.ElementTree as ET
-from contextlib import ExitStack
-from dataclasses import replace
+from collections import deque
+from collections.abc import Generator
+from contextlib import ExitStack, closing
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import images, runs
@@ -36,6 +38,9 @@ WARN_DAYS = 21
 # The weekly timer would otherwise find a build made at 03:10 a few minutes short of its age.
 SLACK_DAYS = 1
 KEEP_REPORTS = 20
+RETRY_INTERVAL = 15 * 60
+RETRY_WINDOW = 60 * 60
+MAX_RETRIES = 3
 
 
 def _log(msg: str) -> None:
@@ -49,12 +54,18 @@ def load_status() -> dict:
         return {}
 
 
-def record(image: str, key: str, **data) -> None:
+def record(image: str, key: str, *, started: float | None = None, **data) -> None:
     """Remember the latest selftest or maintenance outcome of an image."""
     MAINTAIN.mkdir(parents=True, exist_ok=True)
     with open(MAINTAIN / ".lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         status = load_status()
+        previous = status.get(image, {}).get(key)
+        if key == "maintain" and previous:
+            if data["ok"] is None and previous["ok"] is False:
+                return  # keep showing the earlier failure
+            if started is not None and previous["t"] > started and previous.get("report") != data["report"]:
+                return  # another maintenance finished during the wait
         status.setdefault(image, {})[key] = {"t": time.time(), **data}
         tmp = STATUS.with_name(f".status.{os.getpid()}")
         tmp.write_text(json.dumps(status, indent=2, ensure_ascii=False))
@@ -161,8 +172,16 @@ def selected(base: str, members: list[str], only: str | None) -> list[str]:
     return chosen
 
 
-def _family(base: str, members: list[str], out: Path, dry_run: bool) -> list[str]:
-    """Maintain one family; returns report lines. Raises when it failed."""
+@dataclass
+class _Delay:
+    members: list[str]
+    reason: str
+
+
+def _family(base: str, members: list[str], out: Path, dry_run: bool, *, unattended: bool = False,
+            skipped: dict[str, str], passed: set[str]) -> Generator[str | _Delay, None, None]:
+    """Yield report lines or pause at a memory check. Resuming continues at that check,
+    never replaying an install, warm-up or successful selftest."""
     from .selftest import run_selftest
 
     def decide() -> tuple[list[str], dict[str, list[str]], list[str]]:
@@ -177,37 +196,103 @@ def _family(base: str, members: list[str], out: Path, dry_run: bool) -> list[str
     # The base's definition and lock too when only a variant of it is looked after.
     specs = {m: load_image(m) for m in dict.fromkeys([base, *members])}
     if dry_run:
-        return decide()[2]
-    with ExitStack() as stack:
+        yield from decide()[2]
+        return
+
+    def lock_family(stack: ExitStack) -> None:
         for m in specs:
-            stack.enter_context(runs.image_lock(m))
+            if unattended:
+                if not stack.enter_context(runs.image_lock_if_free(m)):
+                    raise Busy(f"another command is looking after {m}")
+            else:
+                stack.enter_context(runs.image_lock(m))
+
+    def snapshot() -> tuple:
+        return (images.current(BASE / base), images.install_fingerprint(specs[base]),
+                [(images.current(WARM / m), images.warm_fingerprint(specs[m])) for m in members])
+
+    def recheck() -> None:
+        family = families({}).get(base, [])
+        if (selected(base, family, None) != members or snapshot() != before
+                or any(load_image(m) != spec for m, spec in specs.items())):
+            raise Busy("image selection, definition or current build changed; retry cancelled")
+
+    def pause(remaining: list[str], reason: str) -> Generator[_Delay, None, None]:
+        # Only staged builds need protection from gc while waiting. Otherwise a manual
+        # maintenance can take over; do not resume its work or overwrite its result.
+        if not staged:
+            stack.close()
+        yield _Delay(remaining, reason)
+        if not staged:
+            lock_family(stack)
+        recheck()
+        status = load_status()
+        for name in remaining:
+            last = status.get(name, {}).get("maintain")
+            if last and last["t"] > started and last.get("report") != str(out / "report.md"):
+                raise Busy("another maintenance finished; retry cancelled")
+
+    def admit(spec: ImageSpec, remaining: list[str]) -> Generator[_Delay, None, None]:
+        while True:
+            try:
+                runs.check_memory(spec)
+                return
+            except runs.MemoryPressure as e:
+                if not unattended:
+                    raise
+                yield from pause(remaining, e.reason)
+
+    staged = False
+    started = time.time()
+    with ExitStack() as stack:
+        lock_family(stack)
+        if unattended:
+            before = snapshot()
+            if selected(base, families({}).get(base, []), None) != members:
+                raise Busy("image selection changed; maintenance cancelled")
+        yield from admit(specs[base], members)
         reasons, plan, lines = decide()
-        runs.check_memory(specs[base])
+        yield from lines
         new_base = images.build(specs[base], promote_it=False) if reasons else None
+        staged = bool(new_base)
         tested: dict[str, ImageSpec] = {}
         busy = None
-        for m in members:
+        for i, m in enumerate(members):
             spec = replace(specs[m], base_version=new_base) if new_base else specs[m]
             if (new_base or plan[m]) and spec.family != "macos":
+                if unattended:
+                    yield from admit(spec, members[i:])
                 try:
+                    staged = True
                     spec = replace(spec, warm_version=images.warm(spec, promote_it=False))
                 except BaseException:
                     _keep_screens(m, out / m)
                     raise
-            # Short of memory, the selftest's `desk up` waits for other runs as any does, and gives
-            # up as Busy: the family is skipped, not failed.
-            try:
-                passed = run_selftest(m, reboot=True, spec=spec, shots_dir=out / m)
-            except Busy as e:
-                if spec.warm_version:
-                    raise
-                # Nothing new of this member to promote: the others' new builds go on without it.
-                busy = e
-                lines.append(f"- {m}: selftest skipped ({e})")
+            while True:
+                try:
+                    ok = run_selftest(m, reboot=True, spec=spec, shots_dir=out / m, unattended=unattended)
+                    break
+                except Busy as e:
+                    if unattended and isinstance(e, runs.MemoryPressure):
+                        yield from pause(members[i:], e.reason)
+                        continue
+                    if spec.warm_version or new_base:
+                        raise
+                    # Nothing new of this member to promote: the others' new builds go on without it.
+                    busy = e
+                    skipped[m] = str(e)
+                    yield f"- {m}: selftest skipped ({e})"
+                    break
+            if m in skipped:
                 continue
-            if not passed:
-                raise SelftestFailed(f"selftest of {m} failed" + (" on the new build" if spec.warm_version else ""))
+            if not ok:
+                which = " on the new build" if spec.warm_version or new_base else ""
+                raise SelftestFailed(f"selftest of {m} failed{which}")
             tested[m] = spec
+            if not spec.warm_version and not new_base:
+                passed.add(m)
+            build = spec.base_dir if spec.family == "macos" else spec.warm_dir
+            yield f"- {m}: selftest passed ({build.resolve().name})"
         if busy and not tested:
             raise busy  # nothing was checked: the family is skipped
         if new_base:
@@ -216,8 +301,7 @@ def _family(base: str, members: list[str], out: Path, dry_run: bool) -> list[str
             if spec.warm_version:
                 images.promote(WARM / m, spec.warm_dir)
         if new_base or any(s.warm_version for s in tested.values()):
-            lines.append("  new builds are current")
-    return lines
+            yield "  new builds are current"
 
 
 class SelftestFailed(DeskError):
@@ -237,10 +321,16 @@ def maintain(only: str | None = None, dry_run: bool = False) -> bool:
     # systemd stops the unit with SIGTERM; as SystemExit it unwinds through the cleanups that
     # destroy a half-made build or warm-up domain.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    unattended = (not only and not dry_run and os.environ.get("TRIGGER_UNIT") == "desk-maintain.timer"
+                  and os.environ.get("SYSTEMD_EXEC_PID") == str(os.getpid()))
     stamp = images.new_version()
     out = MAINTAIN / stamp
     if not dry_run:
-        out.mkdir(parents=True, exist_ok=True)
+        try:
+            out.mkdir(parents=True)
+        except FileExistsError:
+            out = MAINTAIN / f"{stamp}-{os.getpid()}"
+            out.mkdir()
     report = [f"# desk maintain {time.strftime('%Y-%m-%d %H:%M')}", ""]
     all_ok, checks_ok = True, True
     broken: dict[str, str] = {}
@@ -257,6 +347,74 @@ def maintain(only: str | None = None, dry_run: bool = False) -> bool:
         all_ok = False
         report += [f"- {name}: {why}", "  FAILED", ""]
         _log(f"- {name}: {why}")
+
+    def look_after(base: str, members: list[str]) -> Generator[float, None, None]:
+        nonlocal all_ok, checks_ok
+        t0 = time.monotonic()
+        started = time.time() if unattended else None
+        skipped: dict[str, str] = {}
+        passed: set[str] = set()
+        retries = 0
+        deadline = 0.0
+
+        def say(line: str) -> None:
+            report.append(line)
+            _log(line.strip())
+
+        def remember(m: str, ok: bool | None, note: str) -> None:
+            if not dry_run:
+                record(m, "maintain", started=started, ok=ok, note=note, report=str(out / "report.md"))
+
+        ok: bool | None
+        try:
+            with closing(_family(base, members, out, dry_run, unattended=unattended,
+                                 skipped=skipped, passed=passed)) as work:
+                for item in work:
+                    if isinstance(item, str):
+                        say(item)
+                        continue
+                    now = time.monotonic()
+                    if not retries:
+                        deadline = now + RETRY_WINDOW
+                    due = now + RETRY_INTERVAL
+                    if retries >= MAX_RETRIES or due > deadline:
+                        raise Busy(f"{item.reason}; memory retry limit reached")
+                    retries += 1
+                    when = time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(time.time() + RETRY_INTERVAL))
+                    note = f"{item.reason}; retry {retries}/{MAX_RETRIES} no earlier than {when}"
+                    say(f"- {', '.join(item.members)}: SKIPPED ({note})")
+                    for m in item.members:
+                        remember(m, None, note)
+                    (out / "report.md").write_text("\n".join(report) + "\n")
+                    yield due
+                    if time.monotonic() > deadline:
+                        raise Busy(f"{item.reason}; memory retry window closed")
+                    say(f"- {', '.join(item.members)}: retry {retries}/{MAX_RETRIES}")
+            ok, note = True, "ok"
+        except DeskError as e:
+            ok, note = None if isinstance(e, Busy) else False, str(e)
+            say(f"- {base}: {e}")
+            checks_ok &= not isinstance(e, SelftestFailed)
+        except Exception as e:  # noqa: BLE001 - one broken family must not stop the others
+            if dry_run:
+                traceback.print_exc()
+            else:
+                (out / f"{base}.traceback").write_text(traceback.format_exc())
+            ok, note = False, str(e)
+            say(f"- {base}: {type(e).__name__}: {e} (see {base}.traceback)")
+        all_ok &= bool(ok) and not skipped
+        result = "FAILED" if ok is False else "SKIPPED" if ok is None or skipped else "done"
+        report.extend([f"  {result} in {(time.monotonic() - t0) / 60:.0f} min", ""])
+        for m in members:
+            if m in skipped:
+                remember(m, None, skipped[m])
+            elif m in passed:
+                remember(m, True, "ok")
+            else:
+                remember(m, ok, note)
+
+    # First try every family. The retry interval is fixed, so new requests are always due last.
+    pending: deque[tuple[float, Generator[float, None, None]]] = deque()
     for base, family in fams.items():
         if only and only not in family:
             continue
@@ -266,32 +424,18 @@ def maintain(only: str | None = None, dry_run: bool = False) -> bool:
             report += [line, ""]
             _log(line)
             continue
-        t0 = time.monotonic()
-        try:
-            lines = _family(base, members, out, dry_run)
-            ok, note, skipped = True, "ok", False
-        except DeskError as e:
-            lines, ok, note, skipped = [f"- {base}: {e}"], False, str(e), isinstance(e, Busy)
-            checks_ok &= not isinstance(e, SelftestFailed)
-        except Exception as e:  # noqa: BLE001 - one broken family must not stop the others
-            if dry_run:  # nothing is written then, the directory included
-                traceback.print_exc()
-            else:
-                (out / f"{base}.traceback").write_text(traceback.format_exc())
-            lines, ok, note = [f"- {base}: {type(e).__name__}: {e} (see {base}.traceback)"], False, str(e)
-            skipped = False
-        # Skipped is not success either: the systemd unit shows it as failed.
-        all_ok &= ok
-        result = "SKIPPED" if skipped else "done" if ok else "FAILED"
-        report += lines + [f"  {result} in {(time.monotonic() - t0) / 60:.0f} min", ""]
-        for line in lines:
-            _log(line.strip())
-        if not dry_run:
-            for m in members:
-                previous = load_status().get(m, {}).get("maintain")
-                if skipped and previous and previous["ok"] is False:
-                    continue  # keep showing the earlier failure
-                record(m, "maintain", ok=None if skipped else ok, note=note, report=str(out / "report.md"))
+        pending.append((0.0, look_after(base, members)))
+    with ExitStack() as jobs:
+        for _, job in pending:
+            jobs.callback(job.close)
+        while pending:
+            due, job = pending.popleft()
+            wait = due - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            resume = next(job, None)
+            if resume is not None:
+                pending.append((resume, job))
     if dry_run:
         return _outcome(all_ok, checks_ok)
     with runs.state_lock():

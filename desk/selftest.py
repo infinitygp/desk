@@ -144,7 +144,7 @@ def _calm(run, spec: ImageSpec) -> str:
 
 
 def run_selftest(image: str, reboot: bool = False, keep: bool = False, spec: ImageSpec | None = None,
-                 shots_dir: Path | None = None) -> bool:
+                 shots_dir: Path | None = None, unattended: bool = False) -> bool:
     """`spec` picks specific builds (desk maintain tests new ones); `shots_dir` gets a screenshot
     of every failed step."""
     spec = spec or load_image(image)
@@ -191,7 +191,7 @@ def run_selftest(image: str, reboot: bool = False, keep: bool = False, spec: Ima
 
     def start():
         nonlocal run
-        run = runs.up(spec, run_id=f"selftest-{secrets.token_hex(3)}", label="selftest")
+        run = runs.up(spec, run_id=f"selftest-{secrets.token_hex(3)}", label="selftest", unattended=unattended)
         cold = run.domain == f"desk-{run.id}"
         if cold and usable and not spec.warm_version:
             # The only reason left: another run restored it while this one waited for memory.

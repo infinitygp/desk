@@ -1,11 +1,12 @@
 import json
+import os
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from desk import images, maintain
+from desk import config, images, maintain, runs
 from desk.config import Busy, DeskError, load_image
 
 DAY = 86400
@@ -186,7 +187,7 @@ class Derived(unittest.TestCase):
     def test_maintain_looks_after_the_others_and_names_it_when_asked(self):
         self.saved(None)
         with mock.patch("desk.maintain.selected", return_value=["windows-11"]) as selected, \
-                mock.patch("desk.maintain._family", return_value=["- windows-11: up to date"]) as family, \
+                mock.patch("desk.maintain._family", return_value=(s for s in ["- windows-11: up to date"])) as family, \
                 mock.patch("desk.maintain.images.build") as build, mock.patch("desk.maintain.images.warm") as warm, \
                 mock.patch("desk.maintain._log"):
             self.assertTrue(maintain.maintain(dry_run=True))
@@ -241,7 +242,7 @@ class BusyMember(unittest.TestCase):
     def family(self, new_variant: bool):
         from contextlib import nullcontext
 
-        def selftest(m, reboot, spec, shots_dir):
+        def selftest(m, reboot, spec, shots_dir, unattended):
             if spec.warm_version:
                 return True
             raise Busy(f"warm state of {m} is in use by another run")
@@ -254,7 +255,8 @@ class BusyMember(unittest.TestCase):
                 mock.patch("desk.maintain.images.warm", return_value="20261019-000000"), \
                 mock.patch("desk.maintain.images.promote") as promote, \
                 mock.patch("desk.selftest.run_selftest", side_effect=selftest):
-            lines = maintain._family("fedora-44-gnome", ["fedora-44-gnome", "fedora-44-gnome-cockpit"], Path("/x"), False)
+            members = ["fedora-44-gnome", "fedora-44-gnome-cockpit"]
+            lines = list(maintain._family(members[0], members, Path("/x"), False, skipped={}, passed=set()))
         return lines, promote
 
     def test_the_new_build_of_another_member_is_promoted(self):
@@ -265,6 +267,200 @@ class BusyMember(unittest.TestCase):
     def test_nothing_tested_at_all_is_skipped(self):
         with self.assertRaises(Busy):
             self.family(new_variant=False)
+
+
+class Weekly(unittest.TestCase):
+    base = "fedora-44-gnome"
+    variant = "fedora-44-gnome-cockpit"
+    other = "openwrt-25.12"
+
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for module in (maintain, config):
+            self.enterContext(mock.patch.object(module, "BASE", self.home / "base"))
+            self.enterContext(mock.patch.object(module, "WARM", self.home / "warm"))
+        self.enterContext(mock.patch.object(runs, "HOME", self.home))
+        self.enterContext(mock.patch.object(maintain, "MAINTAIN", self.home / "maintain"))
+        self.enterContext(mock.patch.object(maintain, "STATUS", maintain.MAINTAIN / "status.json"))
+        self.enterContext(mock.patch.dict(os.environ, TRIGGER_UNIT="desk-maintain.timer", SYSTEMD_EXEC_PID=str(os.getpid())))
+        self.enterContext(mock.patch.object(maintain, "_log"))
+        self.enterContext(mock.patch.object(runs, "prune_versions", return_value=[]))
+        self.enterContext(mock.patch.object(maintain, "warm_reasons", return_value=[]))
+        self.reasons = self.enterContext(mock.patch.object(maintain, "base_reasons", return_value=[]))
+        self.build = self.enterContext(mock.patch.object(images, "build", return_value="20261002-000000"))
+        self.warm = self.enterContext(mock.patch.object(images, "warm", return_value="20261002-000001"))
+        self.check = self.enterContext(mock.patch.object(runs, "check_memory"))
+        self.test = self.enterContext(mock.patch("desk.selftest.run_selftest", return_value=True))
+        self.now = 100.0
+        self.clock = self.enterContext(mock.patch.object(maintain, "time", wraps=time))
+        self.clock.monotonic.side_effect = lambda: self.now
+        self.clock.sleep.side_effect = self.advance
+        self.short = runs.MemoryPressure("the host is swapping")
+        self.install(self.base)
+
+    def install(self, name):
+        for root in (config.BASE, config.WARM):
+            build = root / f"{name}.20261001-000000"
+            build.mkdir(parents=True)
+            images.promote(root / name, build)
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    def status(self, name):
+        return maintain.load_status()[name]["maintain"]
+
+    def test_only_the_delayed_image_returns_and_the_report_exists_during_the_wait(self):
+        self.install(self.other)
+        self.check.side_effect = [None, self.short, None]
+
+        def wait(seconds):
+            self.advance(seconds)
+            pending = self.status(self.other)
+            self.assertIsNone(pending["ok"])
+            self.assertRegex(Path(pending["report"]).read_text(),
+                             r"openwrt-25.12: SKIPPED .*swapping; retry 1/3 no earlier than \d{4}-\d\d-\d\d \d\d:\d\d")
+            with runs.image_lock_if_free(self.other) as free:
+                self.assertTrue(free)
+
+        self.clock.sleep.side_effect = wait
+        self.assertTrue(maintain.maintain())
+        self.assertEqual([call.args[0] for call in self.test.call_args_list], [self.base, self.other])
+        self.assertTrue(self.status(self.other)["ok"])
+        self.assertTrue(self.test.call_args.kwargs["unattended"])
+        self.assertNotIn("windows-11", maintain.load_status())  # defined but not installed
+
+    def test_memory_lost_after_a_new_build_keeps_the_candidates_and_the_first_result(self):
+        self.install(self.variant)
+        self.reasons.return_value = ["due"]
+        self.test.side_effect = [True, self.short, True]
+        self.assertTrue(maintain.maintain())
+        self.build.assert_called_once()
+        self.assertEqual(self.warm.call_count, 2)
+        self.assertEqual([call.args[0] for call in self.test.call_args_list], [self.base, self.variant, self.variant])
+        self.assertEqual(self.test.call_args_list[1].kwargs["spec"], self.test.call_args_list[2].kwargs["spec"])
+        self.assertEqual((config.BASE / self.base).resolve().name, self.base + ".20261002-000000")
+
+    def test_persistent_pressure_leaves_a_visible_skip_and_never_starts(self):
+        self.check.side_effect = self.short
+        with self.assertRaises(DeskError):
+            maintain.maintain()
+        self.assertEqual(self.check.call_count, 4)
+        self.assertEqual(self.now, 100 + 45 * 60)
+        self.assertIsNone(self.status(self.base)["ok"])
+        self.assertIn("retry limit reached", self.status(self.base)["note"])
+        self.build.assert_not_called()
+        self.test.assert_not_called()
+
+    def test_slow_other_work_can_close_the_window(self):
+        self.install(self.other)
+        self.check.side_effect = [self.short, None]
+        self.test.side_effect = lambda *a, **kw: self.advance(3601) or True
+        with self.assertRaises(DeskError):
+            maintain.maintain()
+        self.assertIn("window closed", self.status(self.base)["note"])
+        self.clock.sleep.assert_not_called()
+        self.test.assert_called_once()
+
+    def test_removed_warm_state_is_not_recreated(self):
+        self.check.side_effect = [self.short, None]
+        self.clock.sleep.side_effect = lambda seconds: (config.WARM / self.base).unlink()
+        with self.assertRaises(DeskError):
+            maintain.maintain()
+        self.assertIn("retry cancelled", self.status(self.base)["note"])
+        self.warm.assert_not_called()
+        self.test.assert_not_called()
+
+    def test_manual_maintenance_can_take_over_without_its_result_being_replaced(self):
+        self.check.side_effect = [self.short, None]
+        self.clock.sleep.side_effect = lambda seconds: maintain.maintain(only=self.base)
+        with self.assertRaises(DeskError):
+            maintain.maintain()
+        self.test.assert_called_once()
+        self.assertFalse(self.test.call_args.kwargs["unattended"])
+        self.assertTrue(self.status(self.base)["ok"])
+
+    def test_a_timer_skip_does_not_hide_the_lock_owners_failure(self):
+        def manual(*args, **kwargs):
+            with self.assertRaises(DeskError):
+                maintain.maintain()
+            return False
+
+        self.test.side_effect = manual
+        self.assertFalse(maintain.maintain(only=self.base))
+        self.assertIs(self.status(self.base)["ok"], False)
+        self.assertIn("selftest", self.status(self.base)["note"])
+        self.test.assert_called_once()
+
+    def test_manual_busy_variant_does_not_discard_an_independent_warm_build(self):
+        self.install(self.variant)
+        self.test.side_effect = [True, self.short]
+        with mock.patch.object(maintain, "warm_reasons", side_effect=[["changed"], []]), self.assertRaises(DeskError):
+            maintain.maintain(only=self.base)
+        self.assertEqual((config.WARM / self.base).resolve().name, self.base + ".20261002-000001")
+        self.assertTrue(self.status(self.base)["ok"])
+        self.assertIsNone(self.status(self.variant)["ok"])
+        self.clock.sleep.assert_not_called()
+
+    def test_a_provision_script_changed_while_waiting_cancels_the_switch(self):
+        script = self.home / "provision.sh"
+        script.write_text("echo first")
+        spec = load_image(self.base)
+        spec.provision = str(script)
+        self.reasons.return_value = ["due"]
+        self.test.side_effect = [self.short, True]
+        self.clock.sleep.side_effect = lambda seconds: script.write_text("echo second")
+        with mock.patch.object(maintain, "load_image", side_effect=lambda n: spec if n == self.base else load_image(n)), \
+                self.assertRaises(DeskError):
+            maintain.maintain()
+        self.assertIn("retry cancelled", self.status(self.base)["note"])
+        self.assertEqual((config.BASE / self.base).resolve().name, self.base + ".20261001-000000")
+        self.test.assert_called_once()
+
+    def test_a_held_lock_is_not_memory_pressure(self):
+        with runs.image_lock(self.base), self.assertRaises(DeskError):
+            maintain.maintain()
+        self.clock.sleep.assert_not_called()
+        self.build.assert_not_called()
+        self.assertIsNone(self.status(self.base)["ok"])
+
+    def test_the_first_selftest_does_not_follow_a_changed_build(self):
+        self.install(self.variant)
+        self.test.side_effect = [True, self.short, True]
+        warm = config.WARM / self.base
+        old = warm.resolve()
+        maintain.record(self.base, "selftest", warm=str(old), ok=True)
+        new = config.WARM / (self.base + ".20261002-000000")
+        new.mkdir()
+        self.clock.sleep.side_effect = lambda seconds: images.promote(warm, new)
+        with self.assertRaises(DeskError):
+            maintain.maintain()
+        self.assertEqual(self.test.call_count, 2)
+        self.assertEqual(maintain.load_status()[self.base]["selftest"]["warm"], str(old))
+        self.assertIn("retry cancelled", self.status(self.variant)["note"])
+
+    def test_no_retry_or_switch_on_a_failed_selftest(self):
+        self.reasons.return_value = ["due"]
+        self.test.return_value = False
+        self.assertFalse(maintain.maintain())
+        self.clock.sleep.assert_not_called()
+        self.assertFalse(self.status(self.base)["ok"])
+        self.assertEqual((config.BASE / self.base).resolve().name, self.base + ".20261001-000000")
+
+    def test_build_errors_are_not_retried(self):
+        self.reasons.return_value = ["due"]
+        self.build.side_effect = DeskError("download failed")
+        with self.assertRaises(DeskError):
+            maintain.maintain()
+        self.clock.sleep.assert_not_called()
+        self.assertIs(self.status(self.base)["ok"], False)
+        self.assertIn("download failed", self.status(self.base)["note"])
+
+    def test_manual_run_does_not_wait(self):
+        self.check.side_effect = self.short
+        with mock.patch.dict(os.environ, SYSTEMD_EXEC_PID="1"), self.assertRaises(DeskError):
+            maintain.maintain()
+        self.clock.sleep.assert_not_called()
 
 
 class SelftestStart(unittest.TestCase):
