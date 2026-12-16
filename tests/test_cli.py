@@ -215,9 +215,11 @@ class Observer(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
         self.domains = {}
+        self.connection = mock.Mock(listAllDomains=lambda flags: self.domains.values())
         for target, value in (("desk.runs.RUNS", self.home / "runs"), ("desk.runs.HOME", self.home),
                               ("desk.evidence.REPORTS", self.home / "reports"),
-                              ("desk.runs.conn", lambda: mock.Mock(listAllDomains=lambda flags: self.domains.values())),
+                              ("desk.virt._conn", None),
+                              ("desk.virt.libvirt.open", lambda uri: self.connection),
                               ("desk.runs.lookup", self.domains.get)):
             patch = mock.patch(target, value)
             patch.start()
@@ -235,20 +237,83 @@ class Observer(unittest.TestCase):
         if running:
             self.domains[run.domain] = mock.Mock(isActive=lambda: True,
                                                  XMLDesc=lambda flags: str(run.dir / "disk.qcow2"))
+            self.domains[run.domain].name.return_value = run.domain
         return run
 
-    def ls(self, sizes=((1024, 768),)) -> list:
+    def ls(self, *options, sizes=((1024, 768),)) -> list:
         import io
         import json
 
         out = io.StringIO()
         looked = {"side_effect": sizes} if isinstance(sizes, Exception) else {"return_value": list(sizes)}
-        with mock.patch("sys.stdout", out), mock.patch("desk.display.screen_sizes", **looked):
-            cli.cmd_ls(SimpleNamespace(json=True))
+        with (
+            mock.patch("sys.stdout", out),
+            mock.patch("desk.display.screen_sizes", **looked) as screens,
+        ):
+            cli.main(["ls", "--json", *options])
+        if "--no-screens" in options:
+            screens.assert_not_called()
         return json.loads(out.getvalue())
 
     def test_no_runs_is_an_empty_list(self):
         self.assertEqual(self.ls(), [])
+        self.assertEqual(self.ls("--no-screens"), [])
+        self.assertEqual(self.connection.close.call_count, 2)
+
+    @mock.patch("desk.runs.time.time", return_value=10000)
+    def test_no_screens_keeps_the_run_details_without_activity(self, _now):
+        a = self.make_run(
+            "a", idle_hours=2, owner="session-1", label="work", displays=2, holder=1
+        )
+        b = self.make_run("b", running=False, idle_hours=1, owner="session-2")
+        # A stopped run from the same warm image has the same domain name but a different disk.
+        b.domain = a.domain
+        b.save()
+        with mock.patch("desk.runs.holder_alive", return_value=True):
+            full = self.ls(sizes=((1024, 768), (800, 600)))
+            with mock.patch("desk.display._head_png") as shot:
+                light = self.ls("--no-screens")
+        shot.assert_not_called()
+        self.assertEqual(full[0].pop("screens"), [[1024, 768], [800, 600]])
+        self.assertIsNone(full[1].pop("screens"))
+        self.assertEqual(light, full)
+        self.assertEqual([r["state"] for r in light], ["running", "stopped"])
+        self.assertEqual([r["idle_seconds"] for r in light], [7200, 3600])
+        self.assertEqual(light[0]["monitors"], 2)
+        self.assertTrue(light[0]["agent_alive"])
+        for run in (a, b):
+            self.assertEqual(self.runs.load(run.id).last_used, run.last_used)
+            self.assertFalse((run.dir / "log.jsonl").exists())
+
+    def test_failed_inventory_is_neither_empty_nor_stopped(self):
+        import io
+
+        import libvirt
+
+        def fails(options):
+            with (
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out,
+                mock.patch("sys.stderr"),
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                cli.main(["ls", "--json", *options])
+            self.assertEqual(stopped.exception.code, 2)
+            self.assertEqual(out.getvalue(), "")
+
+        with mock.patch(
+            "desk.virt.libvirt.open", side_effect=libvirt.libvirtError("offline")
+        ):
+            fails([])
+            fails(["--no-screens"])
+        run = self.make_run("a")
+        dom = self.domains[run.domain]
+        dom.XMLDesc = mock.Mock(side_effect=libvirt.libvirtError("lost connection"))
+        fails(["--no-screens"])
+        self.connection.close.assert_called_once_with()
+        gone = libvirt.libvirtError("gone")
+        gone.get_error_code = lambda: libvirt.VIR_ERR_NO_DOMAIN
+        dom.XMLDesc.side_effect = gone
+        self.assertEqual(self.ls("--no-screens")[0]["state"], "stopped")
 
     def test_each_run_with_what_a_watcher_needs(self):
         active = self.make_run("a", owner="session-1", label="claude @ work", holder=1, displays=1)

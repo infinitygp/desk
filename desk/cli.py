@@ -412,20 +412,43 @@ def cmd_diff(args) -> None:
 
 
 def cmd_ls(args) -> None:
+    from . import virt
+
+    if not args.json and args.no_screens:
+        raise DeskError("--no-screens requires --json")
+    try:
+        _list_runs(args)
+    finally:
+        # Release the domains in _list_runs before closing their connection.
+        virt.close()
+
+
+def _list_runs(args) -> None:
     from . import observe, usbvfiod
 
     listed = []
-    for r in runs.all_runs():
-        dom = r.live_domain()
+    for r, dom in runs.listed_runs():
         state = "running" if dom is not None else "stopped"
         recovery = dom is None and observe.needs_recovery(r)
         ended = bool(r.usbvfiod) and not usbvfiod.alive(r)
         if args.json:
-            listed.append({"id": r.id, "image": r.image, "created": r.created, "state": state, "usbvfiod_ended": ended,
-                           "needs_recovery": recovery, "idle_seconds": round(r.idle()),
-                           "label": r.label or None, "owner": r.owner,
-                           "agent_alive": runs.holder_alive(r) if r.holder else None,
-                           "monitors": r.displays, "screens": _screens(dom), "dir": str(r.dir)})
+            item = {
+                "id": r.id,
+                "image": r.image,
+                "created": r.created,
+                "state": state,
+                "usbvfiod_ended": ended,
+                "needs_recovery": recovery,
+                "idle_seconds": round(r.idle()),
+                "label": r.label or None,
+                "owner": r.owner,
+                "agent_alive": runs.holder_alive(r) if r.holder else None,
+                "monitors": r.displays,
+                "dir": str(r.dir),
+            }
+            if not args.no_screens:
+                item["screens"] = _screens(dom)
+            listed.append(item)
             continue
         held = (r.label or "-") + ("" if not r.holder or runs.holder_alive(r) else " (agent gone)")
         print(f"{r.id}\t{r.image}\t{state}{', usbvfiod ended' if ended else ''}\tidle {r.idle() / 60:.0f} min\t"
@@ -1455,6 +1478,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("ls", help="list runs")
     p.add_argument("--json", action="store_true", help="a JSON array (docs/runs.md, \"Run list as JSON\")")
+    p.add_argument("--no-screens", action="store_true", help="with --json, omit screens without taking screenshots")
     p.set_defaults(func=cmd_ls)
     sub.add_parser("gc", help="destroy runs idle longer than $DESK_TTL s (default 2 h) and orphaned VMs"
                    ).set_defaults(func=cmd_gc)

@@ -30,6 +30,14 @@ def conn() -> libvirt.virConnect:
     return _conn
 
 
+def close() -> None:
+    """Finish the RPC exchange before interpreter shutdown drops the socket."""
+    global _conn
+    connection, _conn = _conn, None
+    if connection is not None:
+        connection.close()
+
+
 def lookup(name: str) -> libvirt.virDomain | None:
     try:
         return conn().lookupByName(name)

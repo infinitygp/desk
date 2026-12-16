@@ -245,13 +245,16 @@ class Run:
         return time.time() - (self.last_used or self.created)
 
     def live_domain(self) -> libvirt.virDomain | None:
-        # Restored runs of one image share a domain name, so match on this run's disk too.
         d = lookup(self.domain)
         try:
-            if d is None or not d.isActive() or str(self.dir / "disk.qcow2") not in d.XMLDesc(0):
-                return None
+            return self.match_domain(d) if d is not None and d.isActive() else None
         except libvirt.libvirtError:
             return None  # destroyed meanwhile by another command (desk down, gc)
+
+    def match_domain(self, d: libvirt.virDomain) -> libvirt.virDomain | None:
+        # Restored runs of one image share a domain name, so match on this run's disk too.
+        if str(self.dir / "disk.qcow2") not in d.XMLDesc(0):
+            return None
         # Screen readers also operate on bare domains (e.g. during image setup).
         # On a run, Windows can disable an output while its GPU remains in the XML.
         d._desk_run = self
@@ -307,6 +310,24 @@ def all_runs() -> list[Run]:
         except (DeskError, FileNotFoundError, ValueError, TypeError):
             continue  # half-created, foreign, or taken down since the listing
     return sorted(found, key=lambda r: r.created)
+
+
+def listed_runs():
+    """Ask libvirt even for an empty list. Only a vanished domain means stopped on error."""
+    active = {
+        d.name(): d
+        for d in conn().listAllDomains(libvirt.VIR_CONNECT_LIST_DOMAINS_ACTIVE)
+    }
+    for run in all_runs():
+        dom = active.get(run.domain)
+        if dom is not None:
+            try:
+                dom = run.match_domain(dom)
+            except libvirt.libvirtError as e:
+                if e.get_error_code() != libvirt.VIR_ERR_NO_DOMAIN:
+                    raise
+                dom = None
+        yield run, dom
 
 
 def resolve(run_id: str | None, activity: bool = True) -> Run:

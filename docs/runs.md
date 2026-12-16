@@ -137,7 +137,8 @@ Programs that show runs (a dashboard, a session viewer) have these commands:
 
 | Command | What it gives |
 |---|---|
-| `desk ls --json` | the list of runs ([Run list as JSON](#run-list-as-json)) |
+| `desk ls --json --no-screens` | the list of runs for polling ([Run list as JSON](#run-list-as-json)) |
+| `desk ls --json` | the same list with current screen sizes |
 | `desk shot --peek -o FILE` | a screenshot |
 | `desk view --socket PATH` | a view-only socket |
 | `desk view --stop` | the end of a view |
@@ -149,7 +150,21 @@ Programs that show runs (a dashboard, a session viewer) have these commands:
 
 ## Run list as JSON
 
-`desk ls --json` prints a JSON array, `[]` without runs, one object per run:
+```sh
+desk ls --json --no-screens   # poll state and ownership without taking screenshots
+desk ls --json                # also read each running monitor's size
+```
+
+Both print a JSON array, `[]` without runs, one object per run. `--no-screens` requires
+`--json` and omits the `screens` key altogether, even for stopped runs. `monitors` still
+comes from the run, without asking the guest. The full form can wait for a restore to finish
+before libvirt takes a screenshot.
+
+To detect support, run `desk ls --help` once per installed version. If it succeeds but does not
+list `--no-screens`, use `desk ls --json` on that older desk only if screenshots are acceptable.
+A failed help command leaves support unknown. Do not retry a failed listing as a full one:
+exit 2 can also mean libvirt is unavailable, even with no local runs. Treat that as a failed
+read, not `[]` or evidence that a VM stopped.
 
 | Field | |
 |---|---|
@@ -163,7 +178,7 @@ Programs that show runs (a dashboard, a session viewer) have these commands:
 | `owner` | `$AGENT_SESSION` at `desk up`, whatever the starting program put there to find its runs again; `null`: not set |
 | `agent_alive` | the coding agent that started the run still runs; `null`: no agent started it |
 | `monitors` | how many monitors the run has |
-| `screens` | `[width, height]` of each monitor as the guest drives it now; `null` when stopped or when the look failed. Each is a screenshot of that monitor |
+| `screens` (full form only) | `[width, height]` of each monitor as the guest drives it now; `null` when stopped or when the look failed. Each size costs a screenshot of that monitor |
 | `dir` | the run's directory |
 
 Fields may be added later; the ones above keep their names and meaning.
