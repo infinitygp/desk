@@ -476,7 +476,7 @@ def build(spec: ImageSpec, force: bool = False, promote_it: bool = True) -> str:
     version: reims-ctl fetches Apple's recovery image and makes the VM's OpenCore images; Recovery's
     Terminal erases the system disk and starts the install with desk's package, which makes the
     installed system desk's guest at its first boot instead of Setup Assistant; then the Command Line
-    Tools, the consent for the accessibility tree and a check of what the image must have. Each part
+    Tools, the consents for SSH and a check of what the image must have. Each part
     has its time limit, and the times go into meta.json."""
     from . import images
     from .virt import lookup
@@ -673,7 +673,7 @@ def failed(reports: Reports, logs: Path) -> None:
 
 def _finish(spec: ImageSpec, name: str, logs: Path, times: dict[str, float]) -> dict[str, str]:
     """Boot the installed system as runs do, without the recovery image, and over SSH: the install
-    scripts (the Command Line Tools, desk's helper), the consent to read the accessibility tree,
+    scripts (the Command Line Tools, desk's helper), the consents for accessibility and disk access,
     the checks of what the image must have; then let it settle and power it off. What it is, for
     meta.json."""
     from . import guest, images
@@ -698,6 +698,8 @@ def _finish(spec: ImageSpec, name: str, logs: Path, times: dict[str, float]) -> 
         images.run_scripts(spec, port, spec.install or [], {}, timeout=CLT_TIMEOUT)
     with phase("accessibility consent", times):
         consent(dom, spec, port, logs)
+    with phase("Full Disk Access for Remote Login", times):
+        disk_access(dom, spec, port, logs)
     with phase("checks", times):
         facts = verify(spec, port)
     with phase("settling", times):
@@ -764,6 +766,31 @@ def _trusted(port: int) -> bool:
     return "AXIsProcessTrusted: true" in _guest(port, "desk", "/usr/local/bin/axdump com.apple.finder 0 || true")
 
 
+def _wait_text(
+    dom, port: int, logs: Path, text: str, *, exact: bool = True
+) -> tuple[int, int, int, int]:
+    """The box of a label or button in System Settings, in the build's SVGA pixels."""
+    found = []
+
+    def ready(png: bytes | None) -> bool:
+        for x, y, w, h, label in _text(png, port) if png else []:
+            if label.strip() == text if exact else text in label:
+                found.append((x, y, w, h))
+                return True
+        return False
+
+    wait_for(dom, f"'{text}' on the screen", ready, CONSENT_WAIT, logs)
+    return found[0]
+
+
+def _settings_right(windows: list[tuple[str, int, int, int, int]]) -> int:
+    # The frontmost System Settings window: a sheet, when one is open.
+    for owner, x, _, w, _ in windows:
+        if owner == "System Settings":
+            return x + w
+    raise DeskError("System Settings has no window on the screen")
+
+
 def consent(dom, spec: ImageSpec, port: int, logs: Path) -> None:
     """The consent to read the accessibility tree over SSH, given as a person gives it, with SIP on:
     macOS asks for it once a program started over SSH asks (axdump --prompt), for the client TCC holds
@@ -773,33 +800,15 @@ def consent(dom, spec: ImageSpec, port: int, logs: Path) -> None:
     if _trusted(port):
         return
     _guest(port, "desk", "/usr/local/bin/axdump --prompt || true")
-    found: dict[str, tuple[int, int, int, int, str]] = {}
-
-    def showing(text: str, exact: bool) -> Callable[[bytes | None], bool]:
-        def ready(png: bytes | None) -> bool:
-            for box in _text(png, port) if png else []:
-                if box[4].strip() == text if exact else text in box[4]:
-                    found[text] = box
-                    return True
-            return False
-        return ready
-
-    wait_for(dom, "macOS asking whether sshd-keygen-wrapper may use accessibility features",
-             showing("Open System Settings", exact=False), CONSENT_WAIT, logs)
-    x, y, w, h, _ = found["Open System Settings"]
+    x, y, w, h = _wait_text(dom, port, logs, "Open System Settings", exact=False)
     display.click(dom, x + w // 2, y + h // 2)
     # The row's label alone: the question names sshd-keygen-wrapper too, in quotes and a sentence.
-    wait_for(dom, "Privacy & Security listing sshd-keygen-wrapper", showing("sshd-keygen-wrapper", exact=True),
-             CONSENT_WAIT, logs)
-    x, y, w, h, _ = found["sshd-keygen-wrapper"]
+    x, y, w, h = _wait_text(dom, port, logs, "sshd-keygen-wrapper")
     windows = _windows(port)
-    frame = next((win for win in windows if win[0] == "System Settings"), None)
-    if frame is None:
-        raise DeskError("System Settings lists sshd-keygen-wrapper and has no window on the screen")
     # The switch ends the row, at the right of the list: clicked from the window's edge inwards until
     # a window asks for the password (a click beside the switch only selects the row).
     asked = False
-    for at in range(frame[1] + frame[3] - 20, x + w, -12):
+    for at in range(_settings_right(windows) - 20, x + w, -12):
         display.click(dom, at, y + h // 2)
         time.sleep(1.5)
         if any(win[0] != "Window Server" and win not in windows for win in _windows(port)):
@@ -822,6 +831,31 @@ def consent(dom, spec: ImageSpec, port: int, logs: Path) -> None:
     _guest(port, "desk", "pkill -x 'System Settings'; pkill -x universalAccessAuthWarn; true")
 
 
+def disk_access(dom, spec: ImageSpec, port: int, logs: Path) -> None:
+    """Give SSH Full Disk Access through Sharing. The checks below ask both accounts over SSH."""
+    _guest(
+        port,
+        spec.user,
+        "open 'x-apple.systempreferences:com.apple.Sharing-Settings.extension?RemoteLogin'",
+    )
+    # The link opens Sharing at the top. Scroll to the bottom before locating Remote Login.
+    x, y, w, h = _wait_text(dom, port, logs, "Printer Sharing")
+    display.scroll(dom, x + w // 2, y + h // 2, 18)
+    _wait_text(dom, port, logs, "Local hostname")
+    _, y, _, h = _wait_text(dom, port, logs, "Remote Login")
+    # The info button is to the right of the switch that would turn off SSH.
+    display.click(dom, _settings_right(_windows(port)) - 40, y + h // 2)
+    label = "Allow full disk access for remote users"
+    _, y, _, h = _wait_text(dom, port, logs, label)
+    display.click(dom, _settings_right(_windows(port)) - 48, y + h // 2)
+    _wait_text(dom, port, logs, "Modify Settings")
+    display.type_text(dom, spec.user, layout="us")
+    display.key(dom, "ret")
+    # The password dialog covers the label until the sheet is back.
+    _wait_text(dom, port, logs, label)
+    _guest(port, spec.user, "pkill -x 'System Settings'")
+
+
 def verify(spec: ImageSpec, port: int) -> dict[str, str]:
     """What the image must have, asked of the guest; DeskError naming what it lacks. What it is, for
     meta.json."""
@@ -833,6 +867,8 @@ def verify(spec: ImageSpec, port: int) -> dict[str, str]:
             "rm -f u.c u.swift u-c u-x u-a u-swift")
     asked = {
         "SIP": ("root", "csrutil status", "System Integrity Protection status: enabled."),
+        "Full Disk Access over SSH": (spec.user, "ls ~/Documents ~/Desktop ~/Downloads >/dev/null && echo yes", "yes"),
+        "root's access over SSH": (spec.root_user, "ls /Users/desk/Documents >/dev/null && echo yes", "yes"),
         "sudo without a password": ("desk", "sudo -n true && echo yes", "yes"),
         "logged in automatically": ("root", "stat -f %Su /dev/console", "desk"),
         "no sleep": ("root", "pmset -g | awk '$1 == \"sleep\" {print $2}'", "0"),

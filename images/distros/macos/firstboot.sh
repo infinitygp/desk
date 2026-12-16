@@ -98,6 +98,7 @@ for key in HostName LocalHostName ComputerName; do
     scutil --set "$key" desk-macos
 done
 
+# Remote Login must be on before desk can grant it Full Disk Access in Sharing after login.
 launchctl enable system/com.openssh.sshd
 rm -f /Library/LaunchDaemons/desk.firstboot.plist /usr/local/libexec/desk-firstboot.sh
 set +x

@@ -55,9 +55,11 @@ desk down
   no key for.
 - Do not send `osascript` to apps (System Events, Finder): macOS asks on the screen whether
   `sshd-keygen-wrapper` may control them, and the command hangs.
-- Commands over SSH, root's too, may not read `~/Documents`, `~/Desktop` or `~/Downloads`
-  ("Operation not permitted"): save test files elsewhere (`/tmp`, `~/Pictures`), or tell from the
-  window's title that a file was saved.
+- Remote Login has Full Disk Access. `exec`, `push` and `pull` can read and write `Documents`,
+  `Desktop` and `Downloads`. Quote `~` so the host leaves it for the guest:
+  `desk exec -- 'ls ~/Documents'`, `desk pull '~/Documents/Note.rtf' .`,
+  `desk push sample.txt '~/Desktop/'`. With `--root`, use `/Users/desk/Documents` for the
+  desktop user's documents.
 - `desk report` and `desk down` list process crashes (time, name and exception, `.ips` files
   beside the report), unified log errors and faults (`journal.txt`) and package installs with
   receipts since `desk up` returned. No launchd failure count. Even a clean guest logs errors:

@@ -443,6 +443,29 @@ class Build(unittest.TestCase):
         self.assertFalse((self.tmp / "base" / "macos-26").exists())
         self.dom.destroy.assert_called_once()
 
+    def test_a_build_without_access_to_documents_over_ssh_is_discarded(self):
+        def answer(port, user, command, **kw):
+            if "Documents" in command:
+                raise DeskError(f"{user}: Operation not permitted")
+            return ""
+
+        def finish(spec, name, logs, times):
+            self.created = True
+            return macos.verify(spec, 2222)
+
+        with (
+            mock.patch("desk.macos._install"),
+            mock.patch("desk.macos._finish", finish),
+            mock.patch("desk.macos._guest", answer),
+            mock.patch("desk.macos.display.screenshot", return_value=b"png"),
+            self.assertRaises(DeskError) as error,
+        ):
+            images.build(macos_image(self))
+        self.assertIn("desk: Operation not permitted", str(error.exception))
+        self.assertIn("root: Operation not permitted", str(error.exception))
+        self.assertEqual(list((self.tmp / "base").iterdir()), [])
+        self.dom.destroy.assert_called_once()
+
     def test_what_the_build_keeps(self):
         with mock.patch("desk.macos._install"), \
                 mock.patch("desk.macos._finish", return_value={"macos": "26.7.3 25G342"}):

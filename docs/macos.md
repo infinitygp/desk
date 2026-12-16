@@ -103,17 +103,20 @@ minutes each took:
 4. The first boot of the domain runs get (without the recovery image) and, over SSH, `install.sh`:
    the Command Line Tools from Apple's software update, the newest the list offers, without an
    Apple ID, and desk's helper `axdump` (`axdump.swift`) built with them.
-5. The consent to read the accessibility tree over SSH, with SIP on. TCC holds
+5. Accessibility and Full Disk Access over SSH, with SIP on. TCC holds
    `sshd-keygen-wrapper` responsible for what runs over SSH, and its database cannot be written with
-   SIP on, so desk gives the consent as a person does: `axdump --prompt` makes macOS ask, desk
+   SIP on, so desk gives both permissions as a person does. `axdump --prompt` makes macOS ask, desk
    clicks "Open System Settings", then the switch on the row of `sshd-keygen-wrapper` in Privacy &
    Security, and types the password macOS asks for. It finds them with Vision, which reads the
    text of desk's screenshot in the guest (`axdump --text`), and the windows on the screen
-   (`axdump --windows`); whether it took, `axdump` says.
+   (`axdump --windows`); whether it took, `axdump` says. Then desk opens General → Sharing,
+   scrolls to Remote Login, clicks its info button, switches on “Allow full disk access for remote
+   users” and confirms with the account password.
 6. The checks, over SSH: SIP on (`csrutil status`), sudo without a password, `desk` logged in, no
    sleep, no updates fetched or installed, the host name, clang and swiftc building universal binaries
-   (`lipo -archs`: x86_64 arm64), and Finder's accessibility tree. A build that lacks one is not
-   kept.
+   (`lipo -archs`: x86_64 arm64), and Finder's accessibility tree. To check disk access, `ls` must
+   list `~/Documents`, `~/Desktop` and `~/Downloads` as `desk` and `/Users/desk/Documents` as root.
+   A build that fails any check is discarded.
 7. Settling: until the guest stays calm for `calm_seconds`, as `desk selftest` wants it after a
    start, at most 30 minutes. What macOS does in the background after its install (Spotlight,
    caches) it does once, in the build, instead of in every run, which boots the build's disk cold.
