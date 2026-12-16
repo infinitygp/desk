@@ -32,9 +32,10 @@ What each desktop needed beyond that:
 - X11 (Xfce, Cinnamon): AT-SPI's screen coordinates are right for GTK 3 and Qt but not GTK 4,
   which counts from its window there too. So every toolkit is placed as on Wayland, from the
   window X knows (GTK's shadow included) and the frame GTK draws inside it.
-- Hyprland 0.56 writes a Lua configuration of its own when it finds none, which
-  `hyprctl keyword` and `dispatch` do not take; its block writes `hyprland.conf` before the
-  first start.
+- The Hyprland block writes `hyprland.conf` before the first login. If Hyprland generates
+  `hyprland.lua` anyway (as 0.57.2 does), provisioning writes the desktop settings there
+  instead. Deleting it would bring back the default US layout on the next boot. On that
+  layout the right Alt and O meant for `ó` open the editor's Open menu.
 - Hyprland applies a monitor rule only with its next frame, which desk has it draw.
 - greetd starts the automatic session once per boot (`/run/greetd.run`, which the relogin
   removes), on the terminal its unit keeps getty off: Debian's and Ubuntu's tty7. On tty1 there,
