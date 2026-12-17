@@ -276,9 +276,11 @@ def _run(args) -> dict:
             return _change(target, stage, digest, args.expected, args.allow_manual)
 
 
-def command(args) -> None:
+@contextmanager
+def report_errors(as_json: bool):
+    """Stable refusals for changes to local addons and images."""
     try:
-        result = _run(args)
+        yield
     except (DeskError, OSError, ValueError) as e:
         if isinstance(e, Refused):
             reason, details = e.reason, e.details
@@ -286,9 +288,14 @@ def command(args) -> None:
             reason = "busy" if isinstance(e, Busy) else "io" if isinstance(e, OSError) else "invalid_image"
             details = {}
         message = " ".join(str(e).splitlines())
-        if args.json:
+        if as_json:
             print(json.dumps({"schema": 1, "ok": False, "reason": reason, "message": message, **details}))
         raise DeskError(message) from None
+
+
+def command(args) -> None:
+    with report_errors(args.json):
+        result = _run(args)
     if args.json:
         print(json.dumps({"schema": 1, "ok": True, **result}))
     elif "addons" in result:

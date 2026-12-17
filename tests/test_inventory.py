@@ -9,10 +9,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from desk import cli, config, images, inventory, maintain, selftest
+from desk import cli, config, images, inventory, maintain, runs, selftest
 
 
-class Inventory(unittest.TestCase):
+class ImageFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -28,6 +28,7 @@ class Inventory(unittest.TestCase):
             )
         )
         self.enterContext(mock.patch.object(maintain, "STATUS", home / "status.json"))
+        self.enterContext(mock.patch.multiple(runs, HOME=home, RUNS=config.RUNS))
         self.conn = self.enterContext(mock.patch("desk.virt.conn")).return_value
         self.conn.listAllDomains.return_value = []
         self.base = "windows-11"
@@ -44,23 +45,24 @@ class Inventory(unittest.TestCase):
         config.add_image(self.base, None, ["extra"], {})
         self.spec = config.load_image(self.name)
 
-    def build(self, warm=False, version="20261001-100000"):
-        link = self.spec.warm_dir if warm else self.spec.base_dir
+    def build(self, warm=False, version="20261001-100000", spec=None):
+        spec = spec or self.spec
+        link = spec.warm_dir if warm else spec.base_dir
         target = link.with_name(f"{link.name}.{version}")
         target.mkdir(parents=True)
         meta = {"image": link.name, "created": time.time()}
         (target / "VARS.qcow2").touch()
         if warm:
             meta.update(
-                base=str(self.spec.base_dir.resolve()),
-                timezone=self.spec.timezone,
-                layout=self.spec.layout,
-                fingerprint=images.warm_fingerprint(self.spec),
+                base=str(spec.base_dir.resolve()),
+                timezone=spec.timezone,
+                layout=spec.layout,
+                fingerprint=images.warm_fingerprint(spec),
             )
             (target / "memory.save").write_bytes(b"memory")
             (target / images.PROVISIONED).write_bytes(b"provisioned")
         else:
-            meta.update(fingerprint=images.install_fingerprint(self.spec))
+            meta.update(fingerprint=images.install_fingerprint(spec))
             (target / "domain.xml").write_text("<domain/>")
         (target / "disk.qcow2").write_bytes(b"disk")
         (target / "meta.json").write_text(json.dumps(meta))
@@ -70,6 +72,8 @@ class Inventory(unittest.TestCase):
     def show(self):
         return inventory.inventory(self.name)["image"]
 
+
+class Inventory(ImageFixture):
     def test_variant_and_saved_copy(self):
         self.assertEqual(self.show()["state"], "defined")
         base = self.build()
@@ -223,3 +227,184 @@ class Inventory(unittest.TestCase):
             self.assertEqual(exit.exception.code, 2)
             self.assertEqual(json.loads(out.getvalue())["error"], why)
             self.assertNotIn("secret", err.getvalue())
+
+
+class Removal(ImageFixture):
+    def rm(self, confirm=None, *, name=None, refusal=None):
+        args = ["image", "rm", name or self.name, "--with-builds", "--json"]
+        if confirm is not None:
+            args.extend(["--confirm", confirm])
+        with (
+            contextlib.redirect_stdout(io.StringIO()) as out,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            if refusal:
+                with self.assertRaises(SystemExit) as exit:
+                    cli.main(args)
+                self.assertEqual(exit.exception.code, 2)
+            else:
+                cli.main(args)
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["schema"], 1)
+        self.assertIs(result["ok"], not refusal)
+        self.assertEqual(result.get("reason"), refusal)
+        return result
+
+    def test_only_the_selected_variant_including_old_builds(self):
+        base = self.build()
+        old = self.build(True)
+        current = self.build(True, "20261002-100000")
+        block = config.CONFIG_DIR / "addons" / "more" / "block.toml"
+        block.parent.mkdir(exist_ok=True)
+        block.write_text("")
+        self.addCleanup(block.unlink)
+        config.add_image(self.base, None, ["extra", "more"], {})
+        other = config.load_image(self.name + "-more")
+        sibling = self.build(True, spec=other)
+        self.enterContext(
+            mock.patch(
+                "desk.virt.backing_files",
+                side_effect=lambda disk, **kw: [disk, base / "disk.qcow2"],
+            )
+        )
+        plan = self.rm()
+        self.assertEqual(plan["action"], "preview")
+        self.assertEqual(plan["definition_id"], self.show()["definition_id"])
+        self.assertEqual(plan["warm_build_id"], current.name)
+        paths = {
+            old,
+            current,
+            *old.iterdir(),
+            *current.iterdir(),
+            self.spec.warm_dir,
+            config._image_file(self.name),
+        }
+        self.assertEqual(set(map(Path, plan["paths"])), paths)
+        self.assertTrue(all(p.exists() for p in paths))
+        self.assertEqual(self.rm(plan["plan_id"])["action"], "removed")
+        self.assertFalse(any(p.exists() or p.is_symlink() for p in paths))
+        self.assertEqual(config.load_image(other.name), other)
+        self.assertEqual(other.warm_dir.resolve(strict=True), sibling)
+        self.assertEqual(other.base_dir.resolve(strict=True), base)
+        self.assertTrue(self.script.exists())
+        with self.assertRaisesRegex(config.DeskError, "not defined"):
+            runs._up(self.spec, "queued", True, queued=0, source="manual")
+        self.assertFalse((config.RUNS / "queued").exists())
+
+    def test_new_build_old_build_or_manual_edit_invalidates_confirmation(self):
+        self.build()
+        old = self.build(True)
+        plan = self.rm()
+        current = self.build(True, "20261002-100000")
+        self.rm(plan["plan_id"], refusal="stale")
+        plan = self.rm()
+        (old / "console.log").touch()
+        self.rm(plan["plan_id"], refusal="stale")
+        plan = self.rm()
+        definition = config._image_file(self.name)
+        definition.write_text(definition.read_text() + "# hand edit\n")
+        self.rm(plan["plan_id"], refusal="stale")
+        self.assertIn("hand edit", definition.read_text())
+        self.assertEqual(self.spec.warm_dir.resolve(strict=True), current)
+        self.assertTrue((old / "disk.qcow2").exists())
+
+    def test_rechecks_held_builds_kept_chains_and_new_dependencies(self):
+        self.build()
+        old = self.build(True)
+        current = self.build(True, "20261002-100000")
+        token = self.rm()["plan_id"]
+        for name in (self.name, self.base):
+            with runs.image_lock(name):
+                self.rm(token, refusal="busy")
+        disk = config.RUNS / "kept" / "disk.qcow2"
+        disk.parent.mkdir(parents=True)
+        disk.touch()
+        with mock.patch("desk.virt.backing_files", return_value=[]) as chain:
+            self.rm(token, refusal="usage_unknown")
+            chain.return_value = [disk, old / images.PROVISIONED]
+            self.rm(token, refusal="in_use")
+            disk.unlink()
+            dom = mock.Mock()
+            dom.XMLDesc.return_value = f'<domain><source file="{disk}"/></domain>'
+            self.conn.listAllDomains.return_value = [dom]
+            self.rm(token, refusal="in_use")
+        self.conn.listAllDomains.return_value = []
+        config.write_image("saved", {"derived_from": self.name})
+        self.rm(token, refusal="definition_in_use")
+        self.assertEqual(self.spec.warm_dir.resolve(strict=True), current)
+        self.assertTrue((old / images.PROVISIONED).exists())
+        self.assertTrue(config._image_file(self.name).exists())
+
+    def test_interruption_reports_only_remaining_paths_and_can_finish(self):
+        self.build()
+        warm = self.build(True)
+        plan = self.rm()
+        unlink = Path.unlink
+
+        def interrupt(path, **kwargs):
+            if path == warm / "meta.json":
+                raise PermissionError("locked")
+            unlink(path, **kwargs)
+
+        with mock.patch.object(Path, "unlink", interrupt):
+            remaining = self.rm(plan["plan_id"], refusal="io")["remaining"]
+        self.assertEqual(
+            list(map(Path, remaining)),
+            [warm / "meta.json", warm, config._image_file(self.name)],
+        )
+        self.assertEqual(
+            self.rm(plan["plan_id"], refusal="stale")["remaining"], remaining
+        )
+        retry = self.rm()
+        self.assertEqual(retry["paths"], remaining)
+        self.rm(retry["plan_id"])
+        self.assertFalse(warm.exists())
+        self.assertNotIn(self.name, config.list_images())
+
+    def test_retained_build_uses_old_disk_or_is_unreadable(self):
+        self.build()
+        old = self.build(True)
+        self.build(True, "20261002-100000")
+        token = self.rm()["plan_id"]
+        disk = config.WARM / "another.20261001-100000" / "disk.qcow2"
+        disk.parent.mkdir()
+        disk.touch()
+        with mock.patch("desk.virt.backing_files", return_value=[]) as chain:
+            self.rm(token, refusal="usage_unknown")
+            chain.return_value = [disk, old / images.PROVISIONED]
+            self.rm(token, refusal="in_use")
+        self.assertTrue((old / images.PROVISIONED).exists())
+
+    def test_inaccessible_run_and_malformed_definition(self):
+        token = self.rm()["plan_id"]
+        kept = config.RUNS / "kept"
+        kept.mkdir(parents=True)
+        iterdir = Path.iterdir
+
+        def scan(path):
+            if path == kept:
+                raise PermissionError("not readable")
+            return iterdir(path)
+
+        with mock.patch.object(Path, "iterdir", scan):
+            self.rm(token, refusal="usage_unknown")
+        definition = config._image_file(self.name)
+        definition.write_bytes(b"bad-secret\xff")
+        error = self.rm(token, refusal="invalid_image")
+        self.assertNotIn("secret", json.dumps(error))
+        self.assertTrue(definition.exists())
+
+    def test_unknown_ownership_and_plain_rm(self):
+        base = self.build()
+        old = self.build(True)
+        warm = self.build(True, "20261002-100000")
+        self.rm(name=self.base, refusal="not_variant")
+        token = self.rm()["plan_id"]
+        (old / "meta.json").write_text('{"image": "another", "base": "other"}')
+        self.rm(token, refusal="invalid_build")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["image", "rm", self.name])
+        self.assertIn("builds stay", out.getvalue())
+        self.assertEqual(self.spec.warm_dir.resolve(strict=True), warm)
+        self.assertTrue(old.exists() and base.exists())
+        self.rm(token, refusal="unknown_image")

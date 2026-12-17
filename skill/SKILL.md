@@ -294,6 +294,12 @@ install from the variant name; `resume_disk` and `cold_disk` can differ. Only a
 `stale_reasons` and `last_maintenance` separately. A variant's `cleanup_blockers` describes
 the instant of inspection; its shared base never belongs to the variant.
 
+`desk image rm NAME` removes just the definition. When asked to remove a variant **and its
+builds**, first run `desk image rm NAME --with-builds --json` (preview only). Check `ok`, the
+definition and build IDs and `paths`, including older warm builds. Repeat with `--confirm
+PLAN_ID` using that preview's `plan_id`. On interruption or `stale`, preview again and check
+the remaining paths before confirming. This never removes the base or an addon.
+
 For a trusted local addon the user explicitly names, `desk addon install PATH --json` checks
 and copies the directory without running it. Never install a block just because a checkout
 contains it: a `prepare` script runs on the host. `desk addon list --json` gives local names,

@@ -214,22 +214,33 @@ def _references() -> tuple[set[str], set[Path]]:
     """Include kept runs, both cold and restored, and domains not represented by a run."""
     users = set()
     disks = set()
-    if config.RUNS.exists():
-        for directory in config.RUNS.iterdir():
-            if not directory.is_dir():
-                continue
-            record = directory / "run.json"
-            disk = directory / "disk.qcow2"
-            if record.exists():
-                users.add(json.loads(record.read_text())["image"])
-            # Teardown can leave logs or lock files behind. A disk without a
-            # run record, on the other hand, still pins its whole chain.
-            if disk.exists():
-                disks.add(disk.resolve())
+    # exists() and is_dir() can turn permission errors into false negatives.
+    try:
+        directories = list(config.RUNS.iterdir())
+    except FileNotFoundError:
+        directories = []
+    for directory in directories:
+        if not stat.S_ISDIR(directory.stat().st_mode):
+            continue
+        files = set(directory.iterdir())
+        record = directory / "run.json"
+        disk = directory / "disk.qcow2"
+        if record in files:
+            image = json.loads(record.read_text())["image"]
+            if not isinstance(image, str) or not image:
+                raise ValueError("unknown run image")
+            users.add(image)
+        # A disk without a run record still pins its whole chain.
+        if disk in files:
+            disks.add(disk.resolve(strict=True))
     for domain in virt.conn().listAllDomains(0):
-        for source in ET.fromstring(domain.XMLDesc(0)).iter("source"):
-            if file := source.get("file"):
-                disks.add(Path(file).resolve())
+        flags = [0]
+        if domain.isPersistent() and domain.isActive():
+            flags.append(virt.libvirt.VIR_DOMAIN_XML_INACTIVE)
+        for flag in flags:
+            for source in ET.fromstring(domain.XMLDesc(flag)).iter("source"):
+                if file := source.get("file"):
+                    disks.add(Path(file).resolve())
     used: set[Path] = set()
     for disk in disks:
         chain = virt.backing_files(disk, timeout=10)
@@ -250,7 +261,7 @@ def _locked(name: str) -> bool:
     return False
 
 
-def _cleanup(rows: list[dict]) -> None:
+def _cleanup(rows: list[dict], held: frozenset[str]) -> None:
     variants = [row for row in rows if row.get("kind") == "variant"]
     if not variants:
         return
@@ -266,7 +277,7 @@ def _cleanup(rows: list[dict]) -> None:
         if any(other["state"] == "broken" for other in rows):
             blockers.append("dependencies_unknown")
         try:
-            if _locked(name) or _locked(row["base"]):
+            if any(_locked(n) for n in (name, row["base"]) if n not in held):
                 blockers.append("busy")
             if references is None:
                 blockers.append("usage_unknown")
@@ -281,7 +292,7 @@ def _cleanup(rows: list[dict]) -> None:
         row["cleanup_blockers"] = blockers
 
 
-def inventory(name: str | None = None) -> dict:
+def inventory(name: str | None = None, *, held: frozenset[str] = frozenset()) -> dict:
     definitions = set(config.list_images())
     current = {
         p.name
@@ -311,7 +322,7 @@ def inventory(name: str | None = None) -> dict:
             for r in rows
             if r is not row and row["name"] in (r.get("base"), r.get("derived_from"))
         ]
-    _cleanup(rows)
+    _cleanup(rows, held)
     if name is not None:
         item = next(row for row in rows if row["name"] == name)
         if "error" in item:

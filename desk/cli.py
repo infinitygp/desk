@@ -29,6 +29,13 @@ def _after_action(run: runs.Run, dom, args) -> None:
 
 
 def cmd_image(args) -> None:
+    if args.image_cmd == "rm" and (
+        args.with_builds or args.confirm is not None or args.json
+    ):
+        from . import removal
+
+        removal.command(args)
+        return
     if getattr(args, "json", False):
         from .inventory import inventory
 
@@ -1459,9 +1466,25 @@ def build_parser() -> argparse.ArgumentParser:
         ip.add_argument("--memory", type=_memory_arg, metavar="SIZE", help="e.g. 8G (a new warm state)")
         ip.add_argument("--cpus", type=_cpus_arg, metavar="N", help="vCPUs (a new warm state)")
         ip.add_argument("--disk", type=_disk_arg, metavar="SIZE", help="e.g. 60G (a new install)")
-    isub.add_parser(
-        "rm", help="remove an image's definition (its builds stay)"
-    ).add_argument("name")
+    rm = isub.add_parser(
+        "rm", help="remove a definition; keep builds unless explicitly confirmed"
+    )
+    rm.add_argument("name")
+    rm.add_argument(
+        "--with-builds",
+        action="store_true",
+        help="preview removal of a variant and its warm builds",
+    )
+    rm.add_argument(
+        "--confirm",
+        metavar="PLAN_ID",
+        help="with --with-builds, apply this exact preview",
+    )
+    rm.add_argument(
+        "--json",
+        action="store_true",
+        help="with --with-builds, print a versioned result",
+    )
     show = isub.add_parser("show", help="the settings an image's blocks add up to")
     show.add_argument("name")
     for ip in (listing, show):

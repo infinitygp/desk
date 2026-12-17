@@ -830,6 +830,9 @@ def _up(
     rd = RUNS / run_id
     if rd.exists():
         raise DeskError(f"run {run_id} already exists")
+    # A queued start can outlive a variant, even though its shared install still exists.
+    if spec.base and load_image(spec.name).base != spec.base:
+        raise DeskError(f"{spec.name} changed while waiting to start; try again")
     require_build(spec)
     # Pin the builds now: `desk maintain` may switch the current ones while this run starts.
     base_dir, warm_dir = spec.base_dir.resolve(), spec.warm_dir.resolve()

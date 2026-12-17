@@ -120,8 +120,40 @@ Only a `variant` with `cleanup_blockers: []` is a candidate for removing its def
 own warm files. Keep the shared install. Blockers: `definition_in_use` (including a derived
 copy), `dependencies_unknown` (broken image), `busy` (build lock), `in_use` (run or domain,
 including kept disks on older builds), `usage_unknown` (could not check). Treat missing or
-unknown information as a refusal. This inventory holds no reservation: recheck under the
-appropriate locks before deleting files. `image rm` itself removes only the definition.
+unknown information as a refusal. This inventory holds no reservation.
+
+### Removing one variant with its builds
+
+Plain `desk image rm NAME` removes only the definition. To also remove a variant's warm
+builds, including old ones, preview first:
+
+```bash
+desk image rm fedora-44-gnome-cockpit --with-builds --json
+desk image rm fedora-44-gnome-cockpit --with-builds --confirm PLAN_ID --json
+```
+
+Exit 0 returns `schema: 1`, `ok: true`, `action` (`preview` or `removed`), `name`,
+`definition_id`, `base_build_id` and `warm_build_id` (the current inventory IDs, null
+for an absent build), `paths` in removal order and `plan_id`. Check the IDs against the
+variant you manage and review **all** paths. Pass that exact `plan_id` to confirm. It binds
+the IDs, the definition file and the selected files, including older versions. The shared
+install and the addon directories are never part of the plan. Omit `--json` for text.
+
+Confirmation takes the definition, install and variant locks and rechecks the plan and all
+blockers under the VM state lock. Use the same configuration, desk home and libvirt connection
+as for the runs. Do not edit them or move files by hand during removal.
+
+Exit 2 returns `ok: false`, `message` and a stable `reason`: a cleanup blocker above,
+`unknown_image`, `missing_definition`, `invalid_image`, `not_variant`, `invalid_build`
+(cannot verify the contents or owner of a warm directory), `unsafe_path`, `invalid_options`,
+`stale` (the plan no longer matches) or `io`. Argument and startup errors may have no JSON.
+An interrupted command may exit 130 without a reply.
+
+The current link goes first, each build's metadata after its other files and the definition
+last, so a partially deleted build cannot be started and a new preview can still find the
+rest. A failure during deletion reports `remaining` paths. After interruption or a stale
+plan, preview again and check what is left before confirming the new plan. If the definition
+is already gone, check `image list --json`; do not recreate it to replay a removal.
 
 ## Definitions
 

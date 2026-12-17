@@ -41,11 +41,19 @@ def new_version() -> str:
     return time.strftime("%Y%m%d-%H%M%S", time.gmtime())
 
 
+def version_entries(root: Path, name: str) -> list[Path]:
+    """Exact build names, including suspect entries; never mistake a failed scan for no builds."""
+    pattern = re.compile(re.escape(name) + r"\.\d{8}-\d{6}")
+    try:
+        return sorted(p for p in root.iterdir() if pattern.fullmatch(p.name))
+    except FileNotFoundError:
+        return []
+
+
 def versions(root: Path, name: str) -> list[Path]:
     """Builds of `name` under BASE or WARM, oldest first."""
-    pattern = re.compile(re.escape(name) + r"\.\d{8}-\d{6}")
     # Resolved like current() and the backing chains they are compared with.
-    return sorted(p.resolve() for p in root.glob(f"{name}.*") if pattern.fullmatch(p.name) and not p.is_symlink())
+    return [p.resolve() for p in version_entries(root, name) if not p.is_symlink()]
 
 
 def promote(link: Path, target: Path) -> None:
