@@ -38,19 +38,44 @@ How it works:
 
 ## Installing
 
-A host that only uses desk needs no checkout: a release is one file, `desk.pyz`, which runs on
-the system's `python3` with the distribution's libvirt bindings (see
-[Host requirements](#host-requirements)):
+A host that only uses desk needs no checkout. `desk.pyz` runs on the system's `python3` with
+the distribution's libvirt bindings (see [Host requirements](#host-requirements)).
+
+**First install, including the move from v0.2.0:** get the desk release public key from the
+owner over a channel you trust, independently of the download. Save just that one OpenSSH
+public key line as `~/.ssh/desk-release.pub`. Confirm its fingerprint with the owner using
+`ssh-keygen -lf ~/.ssh/desk-release.pub`. A key shipped alongside the download cannot vouch for
+it. The old `v0.2.0` updater can fetch the new file but cannot check this first signature.
+
+Verify the two downloads together before installing or running anything. This replaces
+`~/.local/bin/desk` only if verification succeeds:
 
 ```sh
-curl --create-dirs -fLo ~/.local/bin/desk https://github.com/infinitygp/desk/releases/latest/download/desk.pyz
-chmod +x ~/.local/bin/desk
-desk install      # the skill into ~/.agents/skills/desk (and ~/.claude/skills/desk), then desk doctor
-desk update       # later: the newest release, skill included
+sh -eu -c '
+mkdir -p "$HOME/.local/bin"
+dir=$(mktemp -d "$HOME/.local/bin/.desk.XXXXXXXX")
+cd "$dir"
+url=https://github.com/infinitygp/desk/releases/latest/download
+curl -fLO --max-time 300 "$url/desk.pyz"
+curl -fLO --max-time 60 "$url/desk.pyz.sig"
+echo "desk-release $(head -n 1 "$HOME/.ssh/desk-release.pub")" > signers
+ssh-keygen -Y verify -f signers -I desk-release -n desk-release -s desk.pyz.sig < desk.pyz
+chmod 755 desk.pyz
+mv -fT desk.pyz "$HOME/.local/bin/desk"
+rm desk.pyz.sig signers
+cd "$HOME"
+rmdir "$dir"
+"$HOME/.local/bin/desk" install
+'
 ```
 
-`desk update` downloads from the repository the release was built from. When HTTPS does not
-reach it (a repository that needs a login), it falls back to `gh release download`, logged in with `gh auth login`.
+`desk install` puts the skill into `~/.agents/skills/desk` (and `~/.claude/skills/desk`), then
+runs `desk doctor`. **Later, run `desk update`** for the newest release and skill. It downloads
+both files from the repository the release was built from, over HTTPS or, if that fails, with
+`gh release download` (for a private repository, `gh auth login`). It checks the signature with
+`ssh-keygen` and the [key in the installed copy](desk/release_signers). A missing or invalid
+signature leaves both desk and the skill in place. A signature authenticates the file, not how
+recent it is.
 
 On its first start a release unpacks itself into `~/.cache/desk/<build>/` and runs from there,
 so the blocks and the helpers it starts or copies into guests are ordinary files;
@@ -87,6 +112,7 @@ libvirt bindings to run.
 | | Arch | Fedora |
 |---|---|---|
 | To start runs | `libvirt` `libvirt-python` `qemu-system-x86` `qemu-hw-display-virtio-vga` `qemu-img` `edk2-ovmf` `passt` `openssh` | `libvirt-daemon-driver-qemu` `python3-libvirt` `qemu-system-x86-core` `qemu-device-display-virtio-vga` `qemu-img` `edk2-ovmf` `passt` `openssh-clients` |
+| To verify releases (`ssh-keygen`) | `openssh` | `openssh` |
 | To build images | `virt-install` `openssh`; cloud images (`arch`, `debian`, `ubuntu`): `curl` `openssl`; `openwrt`: `curl` `gzip` `gptfdisk` `parted` `libguestfs`; `windows-11`: `curl` `7zip` `libisoburn` | `virt-install` `openssh`; cloud images (`arch`, `debian`, `ubuntu`): `curl` `openssl`; `openwrt`: `curl` `gzip` `gdisk` `parted` `libguestfs`; `windows-11`: `curl` `7zip` `xorriso` |
 | macOS guests | the QEMU of reims-vgpu, and to build the image its reims-ctl, named in `config.toml`; `vulkan-tools`; for a fork built here `spice` `libcacard`; for Metal the GPU's Vulkan driver | the QEMU of reims-vgpu, and to build the image its reims-ctl, named in `config.toml`; `vulkan-tools`; for a fork built here `spice-server` `libcacard`; for Metal the GPU's Vulkan driver |
 | Single features | `python-pillow` (crops, several monitors), `qemu-hw-display-virtio-gpu-pci` (`--resolution`, `--displays`), `qemu-hw-usb-host` (`usb add`, `up --usb`), `guestfs-tools` (`desk diff`), `gstreamer` `gst-plugins-base` `gst-plugins-good` (`desk record`), `github-cli` (`desk update` from a repository that needs a login) | `python3-pillow`, `qemu-device-display-virtio-gpu-pci`, `qemu-device-usb-host`, `guestfs-tools`, `gstreamer1` `gstreamer1-plugins-base` `gstreamer1-plugins-good`, `gh` |
@@ -149,6 +175,7 @@ the scenario format, the pitfalls. The files in `docs/` say how desk is built an
 ```text
 bin/desk             entry point of a checkout (the system's python3 with the distribution's libvirt bindings)
 scripts/             build.py makes desk.pyz, the release; pyz_main.py is its entry point;
+                     verify_release.py checks the signed file against the checkout;
                      notes.py the release notes; observe_windows_ci.py the desk observe checks on a Windows runner
 skill/               agent skill: SKILL.md, and a file per task it points to
 docs/                how desk is built and why, a file per topic (see Documentation)
@@ -164,7 +191,7 @@ Issues are welcome: a bug report with the command, its output, `desk --version` 
 `desk doctor` says. Open an issue before a pull request, so the change is agreed on first.
 
 ```bash
-/usr/bin/python3 -m unittest discover -s tests -t .   # unit tests, no VM (Python's libvirt bindings)
+/usr/bin/python3 -m unittest discover -s tests -t .   # unit tests, no VM (Python's libvirt bindings, ssh-keygen)
 ruff check desk scripts tests                         # lint, with the rules ruff.toml chooses
 mypy desk                                             # types, in the modules mypy.ini does not list yet
 bin/desk selftest fedora-44-gnome --reboot            # end to end in a real run, ~1 min

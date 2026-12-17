@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Builds desk.pyz, the single-file release, from the files of this checkout that git does not
 ignore, as they are in the working tree: the code, the image definitions, the skill and the
-licence, with scripts/pyz_main.py as its entry point. Run by the release workflow, and before a tag by hand:
+licence, with scripts/pyz_main.py as its entry point. Run locally before testing and signing:
 
     /usr/bin/python3 scripts/build.py [--version vX.Y.Z] [--output dist/desk.pyz]
 """
@@ -44,12 +44,17 @@ def build_id(root: Path, files: list[str]) -> str:
     return digest.hexdigest()[:16]
 
 
-def build(version: str | None, output: Path) -> dict:
+def sources() -> list[str]:
     # Untracked files too (not ignored ones): a trial build before the commit has them.
-    files = sorted(f for f in git("ls-files", "-co", "--exclude-standard", *PARTS).splitlines() if (ROOT / f).is_file())
+    return sorted(f for f in git("ls-files", "-co", "--exclude-standard", *PARTS).splitlines() if (ROOT / f).is_file())
+
+
+def build(version: str | None, output: Path) -> dict:
+    files = sources()
     info = {
         "version": version or git("describe", "--tags", "--always", "--dirty"),
         "commit": git("rev-parse", "--short", "HEAD"),
+        "revision": git("rev-parse", "HEAD"),
         "id": build_id(ROOT, files),
         "repo": repo_slug(),
         "built": time.strftime("%Y-%m-%d %H:%M:%S %Z"),

@@ -13,6 +13,10 @@ as PNG, and the accessibility tree as text. Nothing in the guest can hide the sc
 that input, so it works for any toolkit, login screens, installers, polkit dialogs, reboots and
 crashes alike. Every run is a copy-on-write overlay; `desk down` throws all changes away.
 
+`desk update` verifies `desk.pyz.sig` with `ssh-keygen` and the installed release's key before
+replacing desk and its skill. On a signature error (exit 2), keep the installed copy. For a first
+install or a move from v0.2.0, follow the README's “Installing” verification steps first.
+
 Checks that need no desktop and no real boot (an rpm installing with its scriptlets, a CLI, a
 systemd unit) run faster in a container: `podman run --rm -v "$PWD:/src:Z" fedora:44 dnf install
 -y /src/foo.rpm`, with `--systemd=always` for units. desk is for what a user meets on a real OS:

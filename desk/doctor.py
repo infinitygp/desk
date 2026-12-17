@@ -89,7 +89,8 @@ RUNS = [
 # Without these no image is built (desk image build, desk maintain).
 BUILDS = [
     Need("virt-install", "installing images", tool("virt-install"), "virt-install", "virt-install"),
-    Need("ssh-keygen", "the key the guests trust", tool("ssh-keygen"), "openssh", "openssh"),
+    Need("ssh-keygen", "the key the guests trust and release signatures for desk update", tool("ssh-keygen"),
+         "openssh", "openssh"),
 ]
 CURL = Need("curl", "downloading images and installers", tool("curl"), "curl", "curl")
 # What only some images need to be built, by the `installer` of their distro (a kickstart install

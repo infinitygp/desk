@@ -1743,7 +1743,7 @@ def build_parser() -> argparse.ArgumentParser:
                        "(~/.agents/skills, ~/.claude/skills), then check the host")
     p.add_argument("--quiet", action="store_true", help="without the host check")
     p.set_defaults(func=cmd_install)
-    sub.add_parser("update", help="replace this release of desk with the newest one (gh), skill included"
+    sub.add_parser("update", help="verify and install the newest signed release of desk, skill included"
                    ).set_defaults(func=cmd_update)
 
     p = sub.add_parser("focus", help="bring a window to the front by application or title")

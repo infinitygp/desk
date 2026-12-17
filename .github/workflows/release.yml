@@ -1,7 +1,7 @@
 name: Release
 
-# A tag vX.Y.Z builds desk.pyz from it and publishes it as that release (desk update fetches the
-# newest one). The same steps run on a host before the tag: AGENTS.md, "Releases".
+# Before the tag the owner tests and signs desk.pyz locally (AGENTS.md, "Releases").
+# The draft transports the pair. Only the files checked here go into the public release.
 on:
   push:
     tags:
@@ -10,13 +10,14 @@ on:
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # The distribution desk runs on, with its Python and its libvirt bindings.
     container: fedora:44
     permissions:
       contents: write
     steps:
       - name: Tools
-        run: dnf install -y -q git python3 python3-libvirt gh ruff python3-mypy
+        run: dnf install -y -q git python3 python3-libvirt gh ruff python3-mypy openssh
 
       - name: Checkout
         uses: actions/checkout@v7
@@ -34,8 +35,14 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           /usr/bin/python3 -m unittest discover -s tests -t .
 
-      - name: Build
-        run: /usr/bin/python3 scripts/build.py --version "$GITHUB_REF_NAME" --output dist/desk.pyz
+      - name: Verify the signed release against the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir dist
+          gh release download "staging-$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --pattern desk.pyz --pattern desk.pyz.sig --dir dist
+          /usr/bin/python3 -m scripts.verify_release "$GITHUB_REF_NAME" dist/desk.pyz
 
       # The commit subjects since the previous tag; commits go straight to main, so the pull
       # requests --generate-notes reads do not exist.
@@ -47,4 +54,8 @@ jobs:
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/desk.pyz --repo "$GITHUB_REPOSITORY" --title "desk $GITHUB_REF_NAME" --notes-file dist/notes.md
+        run: |
+          git fetch --no-tags origin "refs/tags/$GITHUB_REF_NAME"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$(git rev-parse HEAD)"
+          gh release create "$GITHUB_REF_NAME" dist/desk.pyz dist/desk.pyz.sig --verify-tag \
+            --repo "$GITHUB_REPOSITORY" --title "desk $GITHUB_REF_NAME" --notes-file dist/notes.md

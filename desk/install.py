@@ -20,7 +20,8 @@ BIN = Path.home() / ".local" / "bin" / "desk"
 # Coding agents' skill directories: the shared one holds the skill, the others link to it.
 SKILLS = Path.home() / ".agents" / "skills" / "desk"
 LINKED = [Path.home() / ".claude" / "skills" / "desk"]
-RELEASE_URL = "https://github.com/{repo}/releases/latest/download/desk.pyz"
+RELEASE_URL = "https://github.com/{repo}/releases/latest/download/{asset}"
+SIGNERS = Path(__file__).with_name("release_signers")
 
 
 def _same(path: Path, target: Path) -> bool:
@@ -94,39 +95,54 @@ def _fetch(url: str, out: Path, limit: float = 300) -> None:
 
 
 def _download(repo: str, out: Path) -> None:
-    """The newest release into `out`: over HTTPS, else with gh, which reaches a repository that
-    needs a login too."""
+    """One asset of the newest release: over HTTPS, else with gh for private repositories."""
     try:
-        _fetch(RELEASE_URL.format(repo=repo), out)
+        _fetch(RELEASE_URL.format(repo=repo, asset=out.name), out)
         return
     except (OSError, ValueError) as e:  # URLError, HTTPError and TimeoutError are OSErrors
         https = str(e)
+    failure = f"downloading {out.name} from the newest release of {repo} failed: {https}"
     if not shutil.which("gh"):
-        raise DeskError(f"downloading the newest release of {repo} failed: {https} "
-                        "(for a repository that needs a login install gh and run gh auth login)")
-    r = subprocess.run(["gh", "release", "download", "--repo", repo, "--pattern", "desk.pyz",
+        raise DeskError(f"{failure} (for a repository that needs a login install gh and run gh auth login)")
+    r = subprocess.run(["gh", "release", "download", "--repo", repo, "--pattern", out.name,
                         "--output", str(out), "--clobber"], capture_output=True, text=True, timeout=300)
     if r.returncode != 0:
-        raise DeskError(f"downloading the newest release of {repo} failed: {https}; "
-                        f"with gh: {r.stderr.strip()[-300:]} (gh auth status)")
+        raise DeskError(f"{failure}; with gh: {r.stderr.strip()[-300:]} (gh auth status)")
+
+
+def verify_signature(pyz: Path) -> None:
+    # Only the installed release supplies the key. Even BUILD.json is untrusted until this passes.
+    signature = pyz.with_name(pyz.name + ".sig")
+    if not signature.is_file():
+        raise DeskError("missing desk.pyz.sig; check the release before retrying")
+    with pyz.open("rb") as archive:
+        try:
+            r = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", str(SIGNERS), "-I", "desk-release",
+                                "-n", "desk-release", "-s", str(signature)], stdin=archive,
+                               capture_output=True, timeout=30)
+        except FileNotFoundError:
+            raise DeskError("cannot verify desk.pyz.sig: install ssh-keygen (openssh) and retry") from None
+        except subprocess.TimeoutExpired:
+            raise DeskError("ssh-keygen timed out verifying desk.pyz.sig; retry verification") from None
+    if r.returncode:
+        raise DeskError("desk.pyz.sig is not a valid signature of desk.pyz by the trusted desk-release key "
+                        "in namespace desk-release; check the release before retrying")
 
 
 def update() -> str:
     if not BUILD:
         raise DeskError(f"this desk runs from a checkout of its repository ({PROJECT}): update it with git pull there")
-    # A name of its own, so that two updates at once do not write into each other's download.
-    fd, name = tempfile.mkstemp(dir=LAUNCHER.parent, prefix=f".{LAUNCHER.name}.", suffix=".new")
-    os.close(fd)
-    new = Path(name)
-    try:
+    # A private directory on the same filesystem for the atomic replacement.
+    with tempfile.TemporaryDirectory(dir=LAUNCHER.parent, prefix=f".{LAUNCHER.name}.") as tmp:
+        new = Path(tmp) / "desk.pyz"
         _download(BUILD["repo"], new)
+        _download(BUILD["repo"], Path(tmp) / "desk.pyz.sig")
+        verify_signature(new)
         build = _build_of(new)
         if build["id"] == BUILD["id"]:
             return f"desk {version()} is the newest release"
         new.chmod(0o755)
         os.replace(new, LAUNCHER)
-    finally:
-        new.unlink(missing_ok=True)  # a download that failed or is no release
     # The new release puts its own skill in place.
     subprocess.run([sys.executable, str(LAUNCHER), "install", "--quiet"], check=True, timeout=120)
     return f"desk {version()} -> {build['version']} ({build['commit']})"

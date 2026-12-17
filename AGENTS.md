@@ -124,17 +124,20 @@ bin/desk -r host exec --timeout 3000 -- 'cd ~/desk && bin/desk image add openwrt
 
 ## Releases
 
-A release is the single file `desk.pyz`; hosts that only use desk download it and update it with
-`desk update` (README, "Installing"). The chain, run whole when a release is asked for:
+A release has `desk.pyz` and its detached SSH signature `desk.pyz.sig` (README, "Installing").
+The owner signs locally with the separate release key in `desk/release_signers`. The private key
+stays with the owner, never in the checkout, a task or Actions. Run the whole chain when asked
+for a release, stopping for the owner's signature:
 
 1. Read the notes the release will carry, `/usr/bin/python3 scripts/notes.py`: the subjects
    since the last tag, breaking changes first (the workflow runs it with `--version vX.Y.Z`, which
    leaves out the new tag and so prints the same). Choose the version from them: `vX.Y.Z`, minor
    for new commands or behaviour and for any breaking change, patch for fixes. The tag is the only
    place the version lives.
-2. On this host: ruff, mypy and the unit tests ("Checks"), then the build as the workflow runs it,
+2. On this host, at the clean commit to tag on `main`: ruff, mypy and the unit tests ("Checks"),
+   then build **once**, in a fresh directory,
    `/usr/bin/python3 scripts/build.py --version vX.Y.Z --output ~/.cache/desk-release/desk.pyz`,
-   and `~/.cache/desk-release/desk.pyz --version`.
+   record `sha256sum ~/.cache/desk-release/desk.pyz` and run `~/.cache/desk-release/desk.pyz --version`.
 3. Selftest with that file one built image of each kind `desk image list` shows here (a Linux
    desktop, `windows-11`, `openwrt-*`), one after the other:
    `~/.cache/desk-release/desk.pyz selftest IMAGE --reboot`. A selftest that fails (exit 1) stops
@@ -144,13 +147,36 @@ A release is the single file `desk.pyz`; hosts that only use desk download it an
 4. Try that file where no checkout is: push it into a run of `fedora-44-gnome`, put it at
    `~/.local/bin/desk`, run `desk install` and `desk doctor` there (the procedure of "A host of
    the other kind", with the file instead of the tree).
-5. `git tag vX.Y.Z && git push origin main vX.Y.Z`; the tag starts `.github/workflows/release.yml`
-   (Fedora 44 container: ruff, mypy, unit tests, build, the notes, `gh release create` with them). Watch it:
-   `gh run watch --repo infinitygp/desk $(gh run list --repo infinitygp/desk --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')`.
-6. Check the release: `gh release view vX.Y.Z --repo infinitygp/desk` lists `desk.pyz` and shows
-   the notes of step 1, and `desk update` of an installed release (a copy in
-   `~/.cache/desk-release/`, run with its own `HOME`) reaches the new version. Remove
-   `~/.cache/desk-release` afterwards.
+5. Give the owner that same file, its SHA-256, version and full `git rev-parse HEAD`. The owner
+   checks the digest and revision, then runs `ssh-keygen -Y sign -f ~/.ssh/desk-release -n desk-release desk.pyz`
+   beside it (use the actual key path). Get only `desk.pyz.sig` back, next to the file tested.
+   Run `/usr/bin/python3 -m scripts.verify_release vX.Y.Z ~/.cache/desk-release/desk.pyz` at the
+   clean commit. Its SHA-256 must still match step 2. Never rebuild between testing, signing and
+   publishing: the build time is in the file. On a mismatch stop before the tag.
+6. `git push origin main`, then upload the checked pair as an **unpublished transport draft**
+   before pushing the tag. Use the full commit ID for `SHA`:
+
+   ```sh
+   gh release create staging-vX.Y.Z --repo infinitygp/desk --draft --target SHA \
+     --title "staging-vX.Y.Z" --notes "Signed files for vX.Y.Z" \
+     ~/.cache/desk-release/desk.pyz ~/.cache/desk-release/desk.pyz.sig
+   ```
+
+   Keep only one such draft; check for a partial upload before retrying. Never publish it.
+   `git tag vX.Y.Z SHA && git push origin vX.Y.Z` starts `.github/workflows/release.yml` (Fedora
+   44: ruff, mypy, unit tests, download both draft assets, verify signature and contents against
+   the tag, notes, check the tag still points to this commit, `gh release create` with those
+   exact checked files). Find the run for this tag
+   with `gh run list --repo infinitygp/desk --workflow release.yml --branch vX.Y.Z` and watch it
+   with `gh run watch RUN_ID --repo infinitygp/desk --exit-status` (limit 20 minutes).
+7. `gh release view vX.Y.Z --repo infinitygp/desk` must show both assets and the notes of step 1.
+   Download both with `gh release download vX.Y.Z --repo infinitygp/desk --dir ~/.cache/desk-release/published`,
+   repeat step 5's verification on the download and compare the SHA-256 with step 2. Try
+   `desk update` from a previous installed release in a disposable Fedora guest; check
+   `desk --version`, then take the guest down. Never do this with v0.2.0 on the signing host:
+   its first update checks no signature. Recommend the README's manual install to users.
+   After success delete only the staging draft (`gh release delete staging-vX.Y.Z --repo infinitygp/desk --yes`)
+   and remove the local release directory.
 
 ## Working next to others
 

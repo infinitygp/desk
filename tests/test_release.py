@@ -11,11 +11,31 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-# Stands in for `gh release download ... --output FILE`, handing out $FAKE_RELEASE.
+# Stands in for `gh release download`, handing out $FAKE_RELEASE and its detached signature.
 FAKE_GH = """#!/bin/sh
-while [ $# -gt 0 ]; do [ "$1" = "--output" ] && out=$2; shift; done
-cp "$FAKE_RELEASE" "$out"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --pattern) asset=$2 ;;
+        --output) out=$2 ;;
+    esac
+    shift
+done
+case "$asset" in
+    desk.pyz) cp "$FAKE_RELEASE" "$out" ;;
+    desk.pyz.sig) cp "$FAKE_RELEASE.sig" "$out" ;;
+    *) exit 1 ;;
+esac
 """
+
+
+def keygen(key: Path) -> str:
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], timeout=10, check=True)
+    return "desk-release " + key.with_suffix(".pub").read_text()
+
+
+def sign(pyz: Path, key: Path, namespace: str = "desk-release") -> None:
+    pyz.with_suffix(".pyz.sig").unlink(missing_ok=True)
+    subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", key, "-n", namespace, pyz], timeout=10, check=True)
 
 
 class Release(unittest.TestCase):
@@ -24,6 +44,16 @@ class Release(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.dir = Path(cls.tmp.name)
         cls.pyz = cls.build("v9.9.9-test")
+        cls.key = cls.dir / "test-key"
+        cls.signers = cls.dir / "signers"
+        cls.signers.write_text(keygen(cls.key))
+        # A private copy with a throwaway trust root. A real release has no override for its key.
+        cls.client = cls.dir / "client.pyz"
+        with zipfile.ZipFile(cls.pyz) as src, zipfile.ZipFile(cls.client, "w") as dst:
+            for item in src.infolist():
+                dst.writestr(item, cls.signers.read_bytes() if item.filename == "desk/release_signers" else src.read(item))
+        cls.client.write_bytes(b"#!/usr/bin/python3\n" + cls.client.read_bytes())
+        sign(cls.client, cls.key)
 
     @classmethod
     def tearDownClass(cls):
@@ -59,7 +89,7 @@ class Release(unittest.TestCase):
             build = json.loads(z.read("BUILD.json"))
             provision = z.getinfo("images/desktops/gnome/provision.sh")
         self.assertLessEqual({"__main__.py", "desk/cli.py", "desk/guest_a11y.py", "images/distros/windows-11/block.toml",
-                              "images/distros/windows-11/agent/agent.ps1", "skill/SKILL.md"}, names)
+                              "images/distros/windows-11/agent/agent.ps1", "skill/SKILL.md", "desk/release_signers"}, names)
         self.assertFalse([n for n in names if n.startswith(("tests/", ".git", "dist/")) or "__pycache__" in n])
         self.assertEqual(build["version"], "v9.9.9-test")
         self.assertRegex(build["repo"], r"^[\w.-]+/[\w.-]+$")
@@ -93,22 +123,27 @@ class Release(unittest.TestCase):
         [unpacked] = (home / ".cache" / "desk").iterdir()
         self.assertTrue(os.access(unpacked / "images/desktops/gnome/provision.sh", os.X_OK))
 
-    def test_install_and_update_without_the_repository(self):
-        home = self.home()
+    def installed(self, home: Path) -> Path:
         launcher = home / ".local" / "bin" / "desk"
         launcher.parent.mkdir(parents=True)
-        launcher.write_bytes(self.pyz.read_bytes())
+        launcher.write_bytes(self.client.read_bytes())
         r = self.desk(launcher, "install", "--quiet", home=home)
         self.assertEqual(r.returncode, 0, r.stderr)
+        return launcher
+
+    def test_install_and_update_without_the_repository(self):
+        home = self.home()
+        launcher = self.installed(home)
         skill = home / ".agents" / "skills" / "desk" / "SKILL.md"
         self.assertEqual(skill.read_text(), (ROOT / "skill" / "SKILL.md").read_text())
         self.assertFalse(skill.parent.is_symlink())  # a copy: the unpacked build is pruned some day
         self.assertEqual((home / ".claude" / "skills" / "desk").resolve(), skill.parent)
 
-        same = self.desk(launcher, "update", home=home, FAKE_RELEASE=str(self.pyz))
+        same = self.desk(launcher, "update", home=home, FAKE_RELEASE=str(self.client))
         self.assertIn("is the newest release", same.stdout, same.stderr)
         broken = self.dir / "broken.pyz"
         broken.write_text("<html>rate limited</html>")
+        sign(broken, self.key)
         r = self.desk(launcher, "update", home=home, FAKE_RELEASE=str(broken))
         self.assertEqual(r.returncode, 2)
         self.assertIn("is not a desk release", r.stderr)
@@ -117,7 +152,7 @@ class Release(unittest.TestCase):
         # A later release, whose skill says something else and has one file less.
         self.assertTrue((skill.parent / "openwrt.md").exists())
         rebuilt = self.dir / "newer.pyz"
-        with zipfile.ZipFile(self.pyz) as src, zipfile.ZipFile(rebuilt, "w") as dst:
+        with zipfile.ZipFile(self.client) as src, zipfile.ZipFile(rebuilt, "w") as dst:
             for item in src.infolist():
                 if item.filename == "skill/openwrt.md":
                     continue
@@ -128,12 +163,106 @@ class Release(unittest.TestCase):
                     data = b"the newer skill\n"
                 dst.writestr(item, data)
         rebuilt.write_bytes(b"#!/usr/bin/python3\n" + rebuilt.read_bytes())
+        sign(rebuilt, self.key)
         r = self.desk(launcher, "update", home=home, FAKE_RELEASE=str(rebuilt))
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("v9.9.9-test", r.stdout)
         self.assertIn("-> v9.9.10-test", r.stdout)
+        self.assertEqual(launcher.read_bytes(), rebuilt.read_bytes())
         self.assertIn("v9.9.10-test", self.desk(launcher, "--version", home=home).stdout)
         self.assertEqual(skill.read_text(), "the newer skill\n")
         self.assertFalse((skill.parent / "openwrt.md").exists())
+
+        # A second installation, with no gh on PATH. Only the HTTPS responses are local.
+        home = self.home()
+        launcher = self.installed(home)
+        (home / "bin" / "ssh-keygen").symlink_to("/usr/bin/ssh-keygen")
+        (home / "bin" / "gh").unlink()
+        (home / "sitecustomize.py").write_text("""
+import os, urllib.request
+def fetch(url, timeout):
+    assert url.startswith("https://github.com/") and "/releases/latest/download/" in url
+    return open(os.environ["FAKE_RELEASE"] + {"desk.pyz": "", "desk.pyz.sig": ".sig"}[url.rsplit("/", 1)[1]], "rb")
+urllib.request.urlopen = fetch
+""")
+        r = self.desk(launcher, "update", home=home, FAKE_RELEASE=str(rebuilt), PYTHONPATH=str(home),
+                      PATH=str(home / "bin"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("v9.9.9-test", r.stdout)
+        self.assertIn("-> v9.9.10-test", r.stdout)
+        self.assertEqual(launcher.read_bytes(), rebuilt.read_bytes())
+
+    def test_untrusted_downloads_are_not_read_as_releases_or_run(self):
+        home = self.home()
+        launcher = self.installed(home)
+        skill = home / ".agents" / "skills" / "desk" / "SKILL.md"
+        skill.write_text("installed skill\n")
+        other = home / "other"
+        other_signers = keygen(other)
+        candidate = home / "desk.pyz"
+        with zipfile.ZipFile(candidate, "w") as z:
+            z.writestr("BUILD.json", json.dumps({"id": "candidate", "version": "v10", "commit": "abc"}))
+            z.writestr("desk/release_signers", other_signers)
+            z.writestr("__main__.py", "from pathlib import Path\n(Path.home() / 'ran').touch()")
+
+        def refused(reason: str):
+            r = self.desk(launcher, "update", home=home, FAKE_RELEASE=str(candidate))
+            self.assertEqual(r.returncode, 2, r)
+            self.assertIn(reason, r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertFalse((home / "ran").exists())
+            self.assertEqual(launcher.read_bytes(), self.client.read_bytes())
+            self.assertEqual(skill.read_text(), "installed skill\n")
+            self.assertEqual(list(launcher.parent.iterdir()), [launcher])
+
+        refused("desk.pyz.sig")
+        sign(candidate, other)
+        refused("not a valid signature")
+        sign(candidate, self.key, "file")
+        refused("not a valid signature")
+        sign(candidate, self.key)
+        altered = bytearray(candidate.read_bytes())
+        altered[altered.index(b"abc")] ^= 1
+        candidate.write_bytes(altered)
+        refused("not a valid signature")
+        candidate.write_bytes(b"not even a zip file")
+        refused("not a valid signature")
+        candidate.write_bytes(self.client.read_bytes())  # even "already current" must verify
+        refused("not a valid signature")
+
+    def test_no_update_when_ssh_keygen_cannot_check(self):
+        from unittest import mock
+
+        from desk.config import DeskError
+        from desk.install import verify_signature
+
+        for error in (FileNotFoundError(), subprocess.TimeoutExpired("ssh-keygen", 30)):
+            with self.subTest(error=error), mock.patch("subprocess.run", side_effect=error), \
+                    self.assertRaisesRegex(DeskError, "ssh-keygen"):
+                verify_signature(self.client)
+
+    def test_the_release_gate_checks_the_pair_and_the_revision(self):
+        from unittest import mock
+
+        from desk.config import DeskError
+        from scripts.verify_release import verify
+
+        with mock.patch("desk.install.SIGNERS", self.signers):
+            with self.assertRaisesRegex(DeskError, "missing desk.pyz.sig"):
+                verify("v9.9.9-test", self.pyz)
+            sign(self.pyz, self.key)
+            verify("v9.9.9-test", self.pyz)
+            with self.assertRaisesRegex(DeskError, "expected version"):
+                verify("v9.9.10-test", self.pyz)
+            with mock.patch("scripts.verify_release.git", return_value="0" * 40), \
+                    self.assertRaisesRegex(DeskError, "expected revision"):
+                verify("v9.9.9-test", self.pyz)
+            # Valid signature, same BUILD.json, but a different payload.
+            with self.assertRaisesRegex(DeskError, "release_signers differs"):
+                verify("v9.9.9-test", self.client)
+            self.pyz.with_suffix(".pyz.sig").write_bytes(self.client.with_suffix(".pyz.sig").read_bytes())
+            with self.assertRaisesRegex(DeskError, "not a valid signature"):
+                verify("v9.9.9-test", self.pyz)
 
     def test_without_libvirt_it_says_what_to_install(self):
         home = self.home()
