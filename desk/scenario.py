@@ -15,7 +15,7 @@ import time
 import tomllib
 import uuid
 from collections.abc import Callable, Iterable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC
 from functools import partial
@@ -1190,6 +1190,7 @@ def _start_attempt(run, path: Path, data: dict, **fields) -> str:
     attempt = uuid.uuid4().hex
     run.log_event(
         scenario=str(path.resolve()),
+        browser_image=data.get("browser"),
         steps=len(prefixes),
         attempt=attempt,
         version=digest.hexdigest(),
@@ -1278,7 +1279,7 @@ def run_scenario(path: Path, keep: bool = False, image: str | None = None, no_bu
                     source="browser",
                 )
                 run.log_event(
-                    browser_run=brun.id, browser_startup=evidence.startup(brun)
+                    attempt=setup.attempt, browser_run=brun.id, browser_startup=evidence.startup(brun)
                 )
                 print(f"browser run {brun.id} ({bspec.name})", flush=True)
             if data.get("record"):
@@ -1452,27 +1453,42 @@ def continue_scenario(path: Path, run, first: int, image: str | None = None) -> 
         raise DeskError(f"--from {first}: the scenario has steps 1 to {total}")
     _some_step_for(data, spec.name, first)
     _warn(data)
-    machine = None
-    if browser_machine(data):
-        events = [json.loads(line) for line in (run.dir / "log.jsonl").read_text().splitlines() if line.strip()]
-        bid = next((ev["browser_run"] for ev in reversed(events) if "browser_run" in ev), None)
-        if bid is None:
-            raise DeskError(f"run {run.id} has no browser machine; run the scenario whole (it starts one)")
-        machine = _Browser(runs.resolve(bid), run)
     data = for_image(data, spec.name)
-    with _setup(run, path, data, first=first) as setup:
-        if first == 1:
-            setup.stage = "observations"
-            _observe_before(run, path, data)
-        setup.stage = "artifact_manifest"
-        manifest = run.dir / "artifacts.json"
-        artifacts = (
-            [Path(p) for p in json.loads(manifest.read_text())]
-            if manifest.is_file()
-            else []
+    bspec = browser_machine(data)
+    pair = (
+        evidence.resume_browser(run, path, bspec.name) if bspec else nullcontext(None)
+    )
+    with pair as kept:
+        machine = None
+        with _setup(run, path, data, first=first) as setup:
+            if kept:
+                brun, start = kept
+                run.log_event(
+                    attempt=setup.attempt, browser_run=brun.id, browser_startup=start
+                )
+                print(f"browser run {brun.id} ({brun.image})", flush=True)
+                machine = _Browser(brun, run)
+            if first == 1:
+                setup.stage = "observations"
+                _observe_before(run, path, data)
+            setup.stage = "artifact_manifest"
+            manifest = run.dir / "artifacts.json"
+            artifacts = (
+                [Path(p) for p in json.loads(manifest.read_text())]
+                if manifest.is_file()
+                else []
+            )
+        ok = _run_steps(
+            run,
+            runs.spec_for(run),
+            data,
+            first,
+            attempt=setup.attempt,
+            observed=observations(path, data),
+            base=_base(path, data),
+            machine=machine,
+            artifacts=artifacts,
         )
-    ok = _run_steps(run, runs.spec_for(run), data, first, attempt=setup.attempt, observed=observations(path, data),
-                    base=_base(path, data), machine=machine, artifacts=artifacts)
     print(f"steps {first}-{total} passed" if ok else "scenario FAILED")
     print(f"run {run.id} still running: desk down {run.id} writes the report")
     return ok

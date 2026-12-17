@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
@@ -395,6 +395,81 @@ def startup(run) -> dict:
     return summary.startup(run, _log(run.dir))
 
 
+def _scenario_log(directory: Path) -> list[dict]:
+    """Join browser starts to their attempts, never by position in the timeline."""
+    events = _log(directory)
+    links: dict[str | None, list[dict]] = {}
+    for ev in events:
+        if "browser_run" in ev or "browser_startup" in ev:
+            links.setdefault(ev.get("attempt"), []).append(ev)
+    for header in events:
+        if "scenario" not in header:
+            continue
+        attempt = header.get("attempt")
+        records = links.get(attempt, []) if attempt else []
+        legacy = None in links and "browser_image" not in header
+        if not records and not header.get("browser_image") and not legacy:
+            header["browser_key"] = ()  # no second machine
+            continue
+        # A missing or ambiguous identity cannot carry a prefix, even to another such attempt.
+        header["browser_key"] = None
+        if len(records) != 1:
+            continue
+        link = records[0]
+        start = link.get("browser_startup")
+        if not isinstance(start, dict):
+            continue
+        bid, created, image = start.get("id"), start.get("created"), start.get("image")
+        if (
+            isinstance(bid, str)
+            and bid
+            and bid == link.get("browser_run")
+            and type(created) in (float, int)
+            and created > 0
+            and isinstance(image, str)
+            and image
+            and image == header.get("browser_image", image)
+        ):
+            header["browser_key"] = (bid, created, image)
+            header["browser_start"] = start
+    return events
+
+
+@contextmanager
+def resume_browser(run, path: Path, image: str):
+    """Keep the original browser from being taken down while the retry uses it."""
+    from . import runs
+
+    with ExitStack() as stack:
+        try:
+            events = _scenario_log(run.dir)
+            latest = next((ev for ev in reversed(events) if "scenario" in ev), {})
+            key = latest.get("browser_key")
+            if not key or latest["scenario"] != str(path.resolve()):
+                raise DeskError(
+                    f"run {run.id} has no verified browser for this scenario"
+                )
+            bid, _, original = key
+            if original != image:
+                raise DeskError(f"browser image changed from {original} to {image}")
+
+            def checked():
+                candidate = runs.resolve(bid, activity=False)
+                if (candidate.id, candidate.created, candidate.image) != key:
+                    raise DeskError(f"browser run {bid} has been replaced")
+                return candidate
+
+            stack.enter_context(_teardown(checked()))
+            # The name may have changed hands just before we took the lock.
+            checked().dom()
+            browser_run = runs.resolve(bid)
+        except (DeskError, OSError, ValueError) as e:
+            raise DeskError(
+                f"--from: {e}; start a new pair with desk scenario run FILE --keep"
+            ) from e
+        yield browser_run, latest["browser_start"]
+
+
 def _scenario_results(events: list[dict]) -> tuple[dict, dict[int, dict]]:
     """Replay starts in order. Even an interrupted retry replaces the entire requested tail."""
     current: dict = {}
@@ -408,6 +483,8 @@ def _scenario_results(events: list[dict]) -> tuple[dict, dict[int, dict]]:
             if (
                 first > 1
                 and current.get("scenario") == ev["scenario"]
+                and ev["browser_key"] is not None
+                and current["browser_key"] == ev["browser_key"]
                 and current.get("version")
                 and ev.get("version")
             ):
@@ -549,7 +626,7 @@ def collect(run, diff: bool = False, *, deferred: summary.Report | None = None) 
     if copy_errors:
         md += ["Some evidence could not be copied ([copy errors](copy-errors.txt)).", ""]
     # Use the same cutoff as the saved log, even if the run went on during collection.
-    events = _log(out)
+    events = _scenario_log(out)
     # Scenario steps; `desk clock --step` logged its step size as "step" before it had a name of its own.
     stepped = [ev for ev in events if "step" in ev and "ok" in ev]
     scenario, last = _scenario_results(events)
@@ -561,6 +638,10 @@ def collect(run, diff: bool = False, *, deferred: summary.Report | None = None) 
         skipped = sum("skipped" in ev for ev in last.values())
         passed = sum(ev.get("ok") is True for ev in last.values())
         md += ["## Scenario", "", f"- file: `{scenario['scenario']}`"]
+        if start := metrics.data["browser"]:
+            md.append(
+                f"- browser run: `{start['id']}` ({start['image']}, created {start['created']})"
+            )
         if "version" in scenario:
             md.append(f"- version: `{scenario['version']}`")
         # The start that copied the artifacts; `--from N` goes on without a build of its own.

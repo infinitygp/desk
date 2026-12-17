@@ -93,6 +93,9 @@ def _attempt(header: dict, events: list[dict], last: dict[int, dict]) -> dict:
     times = [ev["seconds"] for ev in steps.values() if "seconds" in ev]
     return {
         "id": header.get("attempt"),
+        "browser": _start_fields(header["browser_start"])
+        if "browser_start" in header
+        else None,
         "version": header.get("version"),
         "started": header["t"],
         "first": first,
@@ -155,14 +158,7 @@ class Report:
             "owner_sha256": hashlib.sha256(owner.encode()).hexdigest()
             if isinstance(owner, str) and owner
             else None,
-            "browser": next(
-                (
-                    _start_fields(ev["browser_startup"])
-                    for ev in events
-                    if "browser_startup" in ev
-                ),
-                None,
-            ),
+            "browser": attempts[-1]["browser"] if attempts else None,
             "attempts": attempts,
             "guest_steps_seconds": None,
             "result": None,

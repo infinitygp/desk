@@ -120,8 +120,13 @@ second way of finding elements.
   the browser machine reaches at its default gateway, the address passt maps to the host.
 - Commands go to the guest under test, the rest to the browser machine, whose events and
   screenshots are logged into the scenario's run (`scenario._Browser`).
-- It is started after and destroyed with that run, and its id in the run's log lets `--from`
-  find it again.
+- Each attempt records the browser run's ID, creation time and image under its own attempt
+  ID. `--from` checks the latest attempt for the same resolved file, the requested image
+  and the live run before starting a new attempt. A reused name, even on the same image,
+  is a different machine. If the pairing is missing or ambiguous (including older logs
+  with no attempt ID on the browser start), start the whole scenario again.
+- A matching prefix also requires the same browser start on both attempts, or no browser
+  machine on either. An unknown pairing cannot carry results forward.
 
 ## Offline
 
@@ -224,7 +229,9 @@ One command at a time takes a run down; a second `desk down` of it is refused.
 `schema` first (currently `1`); ignore unknown fields. Older reports have no such file.
 Use **`(run.id, run.created)`** as the start key, preserving the fractional seconds.
 The same name tomorrow is another VM. A non-null `browser` describes another start in
-the same format: count its key even if the browser did not get a separate report.
+the same format. `browser` describes the latest attempt; `attempts[].browser` records
+each verified pairing. Count each distinct start key once across attempts and reports,
+even if the browser did not get a separate report.
 `owner_sha256` is the lowercase SHA-256 of the UTF-8 session identifier (`AGENT_SESSION`
 at startup), or null. No command, label, file name, field value or error message is needed.
 

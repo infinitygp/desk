@@ -421,6 +421,166 @@ confirms_type = 6
         self.assertIn("result: passed, 1 of 1 steps passed", md)
         self.assertIn("missing recording: encoder timed out", md)
 
+    def test_kept_browser_runs_only_the_requested_tail_on_the_original_pair(self):
+        from desk import scenario
+
+        path = self.root / "pair.toml"
+        path.write_text(
+            'image = "fedora-44-gnome"\nbrowser = "arch-gnome"\n'
+            '[[step]]\nexec = "true"\n[[step]]\nexpect = "ready"\n'
+        )
+        browser = mock.Mock(
+            id="b", created=99.25, image="arch-gnome", dir=self.root / "b"
+        )
+        browser.dir.mkdir()
+        with (
+            mock.patch("desk.runs.up", side_effect=[self.run, browser]),
+            mock.patch("desk.runs.resolve", return_value=browser),
+            mock.patch(
+                "desk.runs.spec_for", side_effect=lambda r: scenario.load_image(r.image)
+            ),
+            mock.patch("desk.evidence.finish", return_value=(None, [])),
+            mock.patch("desk.scenario._step", return_value="") as step,
+            mock.patch("sys.stdout"),
+        ):
+            self.assertTrue(scenario.run_scenario(path, keep=True))
+            self.report()
+            step.reset_mock()
+            self.assertTrue(scenario.continue_scenario(path, self.run, 2))
+            step.assert_called_once()
+            self.assertIs(step.call_args.args[0]._run, browser)
+            self.assertEqual(step.call_args.args[3], {"expect": "ready"})
+        self.assertIn("browser run: `b`", self.report())
+        self.assertEqual(self.summary["run"]["id"], "r1")
+        self.assertEqual(self.summary["browser"]["id"], "b")
+        first, retry = self.summary["attempts"]
+        self.assertNotEqual(first["id"], retry["id"])
+        self.assertEqual(first["browser"], retry["browser"])
+        self.assertEqual([s["retained"] for s in first["steps"]], [True, False])
+        self.assertTrue(retry["steps"][0]["retained"])
+        self.assertEqual(self.summary["result"], "passed")
+
+    def test_browser_mismatch_refuses_before_activity_or_steps(self):
+        from desk import cli
+
+        path = self.root / "a.toml"
+        image = "arch-gnome"
+        self.start([{"expect": "ready"}], browser=image)
+        original = dict(id="b", created=99.25, image=image)
+        self.run.log_event(
+            attempt=self.attempt, browser_run="b", browser_startup=original
+        )
+        self.report()
+        for requested, live in (
+            ("fedora-44-gnome", original),
+            (image, {**original, "created": 99.26}),
+            (image, {**original, "image": "fedora-44-gnome"}),
+            (image, {**original, "id": "other"}),
+        ):
+            path.write_text(
+                f'image = "{self.run.image}"\nbrowser = "{requested}"\n[[step]]\nexpect = "ready"\n'
+            )
+            candidate = mock.Mock(**live)
+            with (
+                self.subTest(requested=requested, live=live),
+                mock.patch(
+                    "desk.runs.resolve", side_effect=[self.run, candidate]
+                ) as resolve,
+                mock.patch("desk.scenario._run_steps") as steps,
+                mock.patch("sys.stderr") as err,
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                cli.main(["-r", "r1", "scenario", "run", str(path), "--from", "1"])
+            self.assertEqual(stopped.exception.code, 2)
+            self.assertIn(
+                "desk scenario run FILE --keep", err.write.call_args_list[0].args[0]
+            )
+            self.assertEqual(
+                resolve.call_args_list[1:],
+                [] if requested != image else [mock.call("b", activity=False)],
+            )
+            steps.assert_not_called()
+            self.assertEqual(len(self.events), 2)
+
+    def test_browser_replaced_while_taking_the_lock_is_not_activated(self):
+        from desk import evidence
+
+        start = dict(id="b", created=99.25, image="arch-gnome")
+        self.start([{"expect": "ready"}], browser=start["image"])
+        self.run.log_event(attempt=self.attempt, browser_run="b", browser_startup=start)
+        self.report()
+        original = mock.Mock(**start, dir=self.root)
+        replacement = mock.Mock(**{**start, "created": 99.26})
+        with (
+            mock.patch(
+                "desk.runs.resolve", side_effect=[original, replacement]
+            ) as resolve,
+            self.assertRaisesRegex(DeskError, "replaced"),
+        ):
+            with evidence.resume_browser(
+                self.run, self.root / "a.toml", start["image"]
+            ):
+                self.fail("replaced browser")
+        self.assertEqual(resolve.call_args_list, [mock.call("b", activity=False)] * 2)
+        replacement.dom.assert_not_called()
+
+    def test_late_browser_link_cannot_select_another_attempt_or_retain_its_prefix(self):
+        from desk import evidence
+
+        steps = [{"expect": "ready"}] * 2
+        image = "arch-gnome"
+        old = self.start(steps, browser=image)
+        self.step(1)
+        new = self.start(steps, first=2, browser=image)
+        for attempt, created in ((new, 99.26), (old, 99.25)):
+            self.run.log_event(
+                attempt=attempt,
+                browser_run="b",
+                browser_startup=dict(id="b", created=created, image=image),
+            )
+        self.step(2)
+        self.assertIn("steps not checked for this version: 1", self.report())
+        self.assertEqual(self.summary["browser"]["created"], 99.26)
+        self.assertFalse(self.summary["attempts"][0]["steps"][0]["retained"])
+        browser = mock.Mock(id="b", created=99.26, image=image, dir=self.root)
+        with mock.patch("desk.runs.resolve", return_value=browser):
+            with evidence.resume_browser(self.run, self.root / "a.toml", image) as (
+                selected,
+                start,
+            ):
+                self.assertIs(selected, browser)
+                self.assertEqual(start["created"], 99.26)
+
+    def test_unverified_browser_does_not_authorize_a_retry_or_a_prefix(self):
+        from desk import evidence
+
+        for legacy in (True, False):
+            self.events.clear()
+            steps = [{"expect": "ready"}] * 2
+            for i in (1, 2):
+                self.start(steps, first=i, browser="arch-gnome")
+                if legacy:
+                    self.events[-1].pop("browser_image")
+                    self.run.log_event(browser_run="b")
+                else:
+                    self.run.log_event(
+                        attempt=self.attempt,
+                        browser_run="b",
+                        browser_startup=dict(id="b", image="arch-gnome"),
+                    )
+                self.step(i)
+            self.assertIn("steps not checked for this version: 1", self.report())
+            self.assertIsNone(self.summary["browser"])
+            with (
+                mock.patch("desk.runs.resolve") as resolve,
+                self.assertRaisesRegex(DeskError, "new pair"),
+            ):
+                with evidence.resume_browser(
+                    self.run, self.root / "a.toml", "arch-gnome"
+                ):
+                    self.fail("unverified pair")
+            resolve.assert_not_called()
+
     def test_second_file_starts_over_but_keeps_history(self):
         self.start([{"exec": "true"}] * 246)
         for i in range(1, 247):

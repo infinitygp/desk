@@ -386,8 +386,10 @@ a command of the guest (`exec`, `root`, `reboot`, `pull`, `offline`, `clock`, `d
 observations) goes to the browser machine: `open`, clicks, keys, `set_text`, `expect`,
 `console_errors`, `shot`. In `open`, `{guest:80}` is that port of the guest as the browser reaches
 it (a tunnel through the host; without a browser machine, `localhost:80`). One report has the
-steps and the screenshots of both; `--keep` leaves both machines running and `--from N` finds the
-browser machine again.
+steps and the screenshots of both. `--keep` leaves both machines running. `--from N` needs the
+same scenario file and the original browser VM, not another run with its name. If the image
+changed or desk cannot verify the pair from the last attempt, start a new pair with
+`desk scenario run FILE --keep`.
 
 For two monitors side by side, set `displays = 2` at the top of the scenario. Counts above one
 require Windows for `image` and every entry in `images`, and force a cold boot (~5 min) on each
