@@ -141,6 +141,7 @@ class Report:
     missing: Counter[str] = field(default_factory=Counter)
     pending: Counter[str] = field(default_factory=Counter)
     videos: list[str] = field(default_factory=list)
+    observation_copy_errors: list[str] = field(default_factory=list)
     data: dict = field(default_factory=dict)
 
     def snapshot(self, run, events: list[dict], last: dict[int, dict]) -> None:

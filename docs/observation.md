@@ -92,6 +92,11 @@ When collection fails at teardown, desk stops it too (exit 2 for `desk down`). `
 names the stopped run and its directory. A matching SHA-256 proves a file arrived intact,
 not that the session finished: an interruption can come after the last byte.
 
+A session can also be complete but missing a file **in the report**. If the report
+cannot keep a trace, desk names the file and the copy error, stops the VM and keeps
+the run for the same recovery procedure. Use the original in `runs/ID/observe/`,
+not a partial copy in the report. `copy-errors.txt` lists failures when writable.
+
 1. Copy `runs/ID/observe/` outside desk's home, including `sessions/*.json` and each `sN/`
    directory. Check the files against `guest_sha256` where recorded. A partial file may not
    appear in the report. Keep the report and `log.jsonl` for context.
@@ -105,7 +110,9 @@ not that the session finished: an interruption can come after the last byte.
 
 `desk gc` and the cleanup started by `desk up` leave that run, its timeline and reports
 alone. Under the run's teardown lock, desk checks for `.observation-recovery` or unresolved
-sessions before logging or reporting. This also covers old runs with no marker, even if a
+sessions before logging or reporting. For completed captures after a report attempt it
+also checks that a report holds the files: the same inode for a hard link, otherwise
+the same size and SHA-256. This covers old runs and failed marker writes, even if a
 previous cleanup left a newer timeline than the report.
 
 ## When a capture counts

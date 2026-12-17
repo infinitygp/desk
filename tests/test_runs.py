@@ -1,14 +1,18 @@
+import io
 import json
 import os
 import shutil
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from pathlib import Path
 from unittest import mock
 
-from desk import evidence, runs
+from desk import evidence, observe, runs
 from desk.config import DeskError
+from desk.observe.session import Session, Store
 
 
 class NoDomains:
@@ -193,11 +197,172 @@ class Gc(unittest.TestCase):
             self.assertEqual(runs.gc_idle(verbose=False), [])
         self.assertTrue((old.dir / "run.json").exists())
 
+    def capture(self, run):
+        store = Store(run)
+        path = store.files("s1") / "capture.pml"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"complete trace")
+        digest = sha256(path.read_bytes()).hexdigest()
+        session = Session(
+            "s1", "procmon", run.id, run.created, state="stopped", complete=True
+        )
+        session.artifacts.append(
+            dict(
+                name=path.name,
+                path=str(path),
+                sha256=digest,
+                guest_sha256=digest,
+                transferred=True,
+                verified=True,
+            )
+        )
+        store.save(session)
+        return path
+
+    def test_gc_preserves_a_complete_trace_that_could_not_be_reported(self):
+        run = self.run_idle_for("old", 3)
+        trace = self.capture(run)
+        live = mock.Mock()
+        live.XMLDesc.return_value = str(run.dir / "disk.qcow2")
+        live.destroy.side_effect = lambda: setattr(live.isActive, "return_value", False)
+
+        def partial(src, dest):
+            dest.write_bytes(b"short")
+            raise OSError("quota")
+
+        with (
+            mock.patch("desk.runs.lookup", return_value=live),
+            mock.patch("desk.evidence.guest_problems", return_value={}),
+            mock.patch("os.link", side_effect=OSError("cross-device link")),
+            mock.patch("shutil.copy2", side_effect=partial),
+            mock.patch("sys.stderr", new_callable=io.StringIO) as err,
+        ):
+            self.assertEqual(runs.gc_idle(verbose=False), [])
+        live.destroy.assert_called_once()
+        for text in (
+            "capture.pml",
+            "quota",
+            str(run.dir / "observe"),
+            "desk down old --recovered",
+        ):
+            self.assertIn(text, err.getvalue())
+        out = evidence.REPORTS / run.id
+        self.assertIn("quota", (out / "copy-errors.txt").read_text())
+        self.assertEqual(list((out / "observe/s1").iterdir()), [])
+        self.assertTrue(Store(run).load("s1").complete)
+        self.assertTrue(observe.needs_recovery(run))
+        self.assertFalse(evidence.reported(run))
+        timeline = (run.dir / "log.jsonl").read_bytes()
+        os.utime(out, (time.time() - 15 * 86400,) * 2)
+        for _ in range(3):
+            self.assertEqual(runs.gc_idle(verbose=False), [])
+        with ThreadPoolExecutor(2) as pool:
+            checks = [pool.submit(runs.gc_idle, False) for _ in range(2)]
+            self.assertEqual([c.result(timeout=5) for c in checks], [[], []])
+        self.assertEqual((run.dir / "log.jsonl").read_bytes(), timeline)
+        self.assertEqual(list(evidence.REPORTS.iterdir()), [out])
+        saved = shutil.copy2(trace, self.home / "saved.pml")
+        self.assertEqual(
+            sha256(saved.read_bytes()).hexdigest(),
+            Store(run).load("s1").artifacts[0]["guest_sha256"],
+        )
+        evidence.recovered(run)
+        self.assertFalse(run.dir.exists())
+        runs.gc_idle(verbose=False)
+        self.assertFalse(out.exists())
+
+    def test_partial_report_without_either_failure_marker_stays_protected(self):
+        run = self.run_idle_for("old", 3)
+        trace = self.capture(run)
+        write = Path.write_text
+
+        def no_space(path, *args, **kwargs):
+            if path.name == "copy-errors.txt":
+                raise OSError("quota")
+            return write(path, *args, **kwargs)
+
+        def partial(src, dest):
+            dest.parent.mkdir(parents=True)
+            dest.write_bytes(b"short")
+            raise OSError("quota")
+
+        with (
+            mock.patch("desk.observe.report._keep", partial),
+            mock.patch.object(Path, "write_text", no_space),
+            mock.patch.object(Path, "touch", side_effect=OSError("quota")),
+            mock.patch("sys.stderr"),
+            self.assertRaisesRegex(DeskError, "capture.pml.*quota.*--recovered"),
+        ):
+            evidence.finish(run, stopped=True)
+        out = evidence.REPORTS / run.id
+        self.assertFalse((out / "copy-errors.txt").exists())
+        self.assertFalse((run.dir / ".observation-recovery").exists())
+        self.assertTrue(observe.needs_recovery(runs.load(run.id)))
+        self.assertEqual(runs.gc_idle(verbose=False), [])
+        self.assertEqual(trace.read_bytes(), b"complete trace")
+        self.assertEqual(list(evidence.REPORTS.iterdir()), [out])
+        evidence.recovered(run)
+
+    def test_a_report_index_alone_is_not_proof_of_a_complete_copy(self):
+        run = self.run_idle_for("old", 3)
+        trace = self.capture(run)
+        out = evidence.collect(run)
+        dest = out / "observe/s1/capture.pml"
+        dest.unlink()
+        for bad in (b"short", b"x" * trace.stat().st_size):
+            dest.write_bytes(bad)
+            self.assertTrue(observe.needs_recovery(runs.load(run.id)))
+            self.assertFalse(evidence.reported(run))
+            self.assertEqual(runs.gc_idle(verbose=False), [])
+            self.assertEqual(trace.read_bytes(), b"complete trace")
+        self.assertEqual(list(evidence.REPORTS.iterdir()), [out])
+        evidence.recovered(run)
+
+    def test_complete_report_allows_idle_cleanup_with_or_without_hard_links(self):
+        for name in ("link", "copy"):
+            run = self.run_idle_for(name, 3)
+            trace = self.capture(run)
+            if name == "copy":
+                with mock.patch("os.link", side_effect=OSError("cross-device link")):
+                    out = evidence.collect(run)
+            else:
+                out = evidence.collect(run)
+            self.assertTrue(evidence.reported(run))
+            self.assertEqual(len(runs.gc_idle(verbose=False)), 1)
+            self.assertFalse(trace.exists())
+            self.assertEqual(
+                (out / "observe/s1/capture.pml").read_bytes(), b"complete trace"
+            )
+
+    def test_an_earlier_copy_does_not_hide_a_failed_teardown_without_a_marker(self):
+        run = self.run_idle_for("old", 3)
+        self.capture(run)
+        earlier = evidence.collect(run)
+        os.utime(earlier / "observe.json", (time.time() - 10,) * 2)
+        with (
+            mock.patch("desk.observe.report._keep", side_effect=OSError("quota")),
+            mock.patch.object(Path, "touch", side_effect=OSError("quota")),
+            mock.patch("sys.stderr"),
+            self.assertRaisesRegex(DeskError, "--recovered"),
+        ):
+            evidence.finish(run, stopped=True)
+        self.assertTrue(observe.needs_recovery(run))
+        self.assertFalse(evidence.reported(run))
+        self.assertEqual(runs.gc_idle(verbose=False), [])
+        self.assertEqual(len(list(evidence.REPORTS.iterdir())), 2)
+        evidence.recovered(run)
+
+    def test_a_numeric_suffix_in_another_runs_name_is_not_a_failed_report(self):
+        run = self.run_idle_for("demo", 3)
+        self.capture(run)
+        other = self.run_idle_for("demo-2", 1)
+        self.capture(other).write_bytes(b"another trace")
+        evidence.collect(other)
+        self.assertFalse(observe.needs_recovery(run))
+        self.assertEqual(len(runs.gc_idle(verbose=False)), 1)
+        self.assertFalse(run.dir.exists())
+
     def test_legacy_recovery_keeps_matching_files_and_reports_despite_a_stale_timeline(self):
-        from hashlib import sha256
-
-        from desk.observe.session import Session, Store
-
         run = self.run_idle_for("old", 3)
         store = Store(run)
         for sid in ("s1", "s2"):

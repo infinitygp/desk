@@ -9,7 +9,8 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from .session import Store
+from .base import sha256
+from .session import Session, Store
 
 
 def _stamp(created: float, t: float | None) -> str:
@@ -23,15 +24,87 @@ def _mib(n) -> str:
     return f"{(n or 0) / 2**20:.1f} MiB"
 
 
+def _matches(src: Path, dest: Path) -> bool:
+    if dest.is_symlink() or not dest.is_file():
+        return False
+    return src.samefile(dest) or (
+        src.stat().st_size == dest.stat().st_size and sha256(src) == sha256(dest)
+    )
+
+
+def uncopied(run, sessions: list[Session], reports: Path) -> bool:
+    """A stopped run may have lost even the failure marker. Before the first report
+    let GC make one; after an attempt require an intact copy outside the run."""
+    files = [
+        (Path(a["path"]), Path("observe") / s.id / a["name"])
+        for s in sessions
+        for a in s.artifacts
+        if a.get("path")
+    ]
+    if not files:
+        return False
+    try:
+        entries = list(reports.iterdir())
+    except FileNotFoundError:
+        return False
+    latest = None
+    failed = False
+    last_write = -1
+    for out in entries:
+        name, _, suffix = out.name.rpartition("-")
+        if out.name != run.id and not (name == run.id and suffix.isdigit()):
+            continue
+        # A numeric suffix may also be another run's name. A previous report of
+        # this run must not mask a later failure at teardown.
+        index = out / "observe.json"
+        try:
+            written = index.stat().st_mtime_ns
+            data = json.loads(index.read_text())
+            if data["run"] != run.id or data["created"] != run.created:
+                continue
+            missing = any(
+                a.get("path") and not a.get("report_path")
+                for s in data["sessions"]
+                for a in s["artifacts"]
+            )
+        except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError):
+            # The copy may have failed before even the index could be written.
+            if (
+                out.name != run.id
+                and not (out / "observe").is_dir()
+                and (out / "report.md").is_file()
+            ):
+                continue
+            info = out.stat()
+            if info.st_ctime < run.created:
+                continue
+            written = info.st_ctime_ns
+            missing = True
+        if written > last_write or (written == last_write and missing):
+            latest, last_write = out, written
+            failed = missing
+    if latest is None:
+        return False
+    return failed or not all(_matches(src, latest / rel) for src, rel in files)
+
+
 def _keep(src: Path, dest: Path) -> None:
     """A hard link where the report is on the same file system (traces are large), else a copy."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
-        return
     try:
         os.link(src, dest)
+    except FileExistsError:
+        if not _matches(src, dest):
+            raise OSError(f"{dest} differs from {src}") from None
     except OSError:
-        shutil.copy2(src, dest)
+        tmp = dest.with_name(f".{dest.name}.part")
+        try:
+            shutil.copy2(src, tmp)
+            if not _matches(src, tmp):
+                raise OSError(f"copy differs from {src}")
+            tmp.replace(dest)
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def videos(events: list[dict]) -> list[dict]:
@@ -131,7 +204,7 @@ def section(
         record["artifacts"] = []
         for a in s.artifacts:
             rel = None
-            if a.get("path") and Path(a["path"]).exists():
+            if a.get("path"):
                 rel = Path("observe") / s.id / a["name"]
                 try:
                     _keep(Path(a["path"]), out / rel)
@@ -139,6 +212,10 @@ def section(
                     if copy_errors is None:
                         raise
                     copy_errors[out / rel] = str(e)
+                    if metrics:
+                        metrics.observation_copy_errors.append(
+                            f"missing from report: {rel}: {e}"
+                        )
                     md.append(
                         f"- missing from report: {a['name']} ([copy errors](copy-errors.txt))"
                     )

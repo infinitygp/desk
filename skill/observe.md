@@ -104,7 +104,9 @@ providers and their options without a guest.
 ## Recovery
 
 Ctrl-C during collection in `desk observe stop` or `desk down` stops the VM and keeps the
-run (exit 130). Look for `needs_recovery: true` in `desk ls --json`. Save `observe/` from
+run (exit 130). A copy error at teardown also keeps the run (`desk down` exits 2).
+Even for a complete session, use the original trace, not a short file in the report.
+Look for `needs_recovery: true` in `desk ls --json`. Save `observe/` from
 the listed directory, including `sessions/*.json` and partial files that may be missing
 from the report. Compare SHA-256 with `guest_sha256`; matching files alone do not make a
 session complete. Recover missing files from the stopped guest's `disk.qcow2` read-only

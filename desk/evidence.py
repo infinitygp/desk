@@ -743,9 +743,14 @@ def reported(run) -> bool:
     """A report of this run exists and holds what it did: written after its last timeline entry
     (a run kept after its scenario's report went on), not of an earlier run of the same name, nor
     the directory of one that could not be written."""
+    from . import observe
+
+    out = REPORTS / run.id
     try:
-        at = (REPORTS / run.id / "report.md").stat().st_mtime
+        at = (out / "report.md").stat().st_mtime
     except OSError:
+        return False
+    if observe.needs_recovery(run):
         return False
     try:
         log = (Path(run.dir) / "log.jsonl").stat()
@@ -865,7 +870,7 @@ def finish(run, keep: bool = False, diff: bool = False, report: bool = True,
             if report and (stopped or run.live_domain() is not None):
                 try:
                     out = collect(run, diff=diff, deferred=metrics)
-                    if out and (out / "copy-errors.txt").is_file():
+                    if metrics.missing["copy"]:
                         unreported = True
                         print(f"[desk] warning: incomplete report; the run's files stay in {run.dir}", file=sys.stderr)
                 except Exception as e:  # noqa: BLE001
@@ -894,6 +899,10 @@ def finish(run, keep: bool = False, diff: bool = False, report: bool = True,
             raise
         finally:
             if not running:
+                # The same quota can prevent writing copy-errors.txt and the recovery marker.
+                observation_errors.extend(metrics.observation_copy_errors)
+                for warning in metrics.observation_copy_errors:
+                    print(f"[desk] warning: {warning}", file=sys.stderr)
                 # Stop owned resources, but never delete the only recoverable guest evidence.
                 with runs.state_lock():
                     if not (unless and unless()):

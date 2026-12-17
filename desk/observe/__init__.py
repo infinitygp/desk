@@ -717,12 +717,19 @@ def _finished(s: Session) -> bool:
 def needs_recovery(run) -> bool:
     """On a stopped VM even an open session can only be recovered offline. Older runs have
     no marker, and a full disk may have prevented writing one."""
+    from ..evidence import REPORTS
+    from .report import uncopied
+
     try:
         if (run.dir / ".observation-recovery").exists():
             return True
         errors: list[str] = []
         sessions = Store(run).all(errors)
-        return bool(errors) or any(not _finished(s) for s in sessions)
+        return (
+            bool(errors)
+            or any(not _finished(s) for s in sessions)
+            or uncopied(run, sessions, REPORTS)
+        )
     except OSError:
         return True
 

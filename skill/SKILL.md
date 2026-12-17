@@ -262,6 +262,7 @@ even when `result` is `passed`. Ctrl-C can leave a timed `interrupted` step in t
 log with no `ok`; it does not count as checked.
 
 If `desk ls` says **incomplete observation** (`needs_recovery` in JSON), the VM is stopped.
+Even a complete capture can need recovery if its file could not be copied to the report.
 The run and its reports stay through `desk gc` and `desk up`. [Recover the files](observe.md#recovery)
 before using `desk down ID --recovered` to delete the run.
 
