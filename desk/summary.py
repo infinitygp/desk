@@ -101,6 +101,7 @@ def _attempt(header: dict, events: list[dict], last: dict[int, dict]) -> dict:
         "build_skipped": "build" in header,
         "build_seconds": header.get("build_seconds"),
         "setup_seconds": setup["setup_seconds"] if setup else None,
+        "setup_stage": setup.get("setup_stage") if setup else None,
         "stop": stop,
         "result": _result(steps, header["steps"] - first + 1, stop),
         "typing": typing(steps)[0],
@@ -113,6 +114,7 @@ def _attempt(header: dict, events: list[dict], last: dict[int, dict]) -> dict:
                 "seconds": ev.get("seconds"),
                 "retained": last.get(i) is ev,
                 "guest_unavailable": ev.get("guest_unavailable", False),
+                "reason": ev.get("reason"),
             }
             for i, ev in steps.items()
         ],

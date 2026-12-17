@@ -359,8 +359,9 @@ or in `dir`, relative to the scenario file: `dir = "../.."` for one project of a
 several), copies the newest file matching each `artifacts` pattern (relative to the same place)
 to `/tmp/desk/` in the guest, starts a run of `image`, executes the steps in order and stops at
 the first failure with a screenshot. Exit code 0 or 1, and 2 when a step lost SSH to the guest (a
-step that reboots it with a command says `rc = 255`; a connection the guest resets in the
-handshake is tried again first), could not reach a Windows guest's in-session agent or could not
+step that reboots it with a command says `rc = 255` for the disconnect; a refusal or a failed
+handshake after retries still exits 2), could not get an answer from a busy or unreachable
+Windows in-session agent or could not
 read the accessibility tree for as long as it waited (`expect`, `expect_absent`, `click`); after a
 lost SSH the message says whether the VM still runs and what the host had (free disk, memory, swap, other
 runs), as a full disk ends a VM; the report (and the video with `record = true`) shows every step

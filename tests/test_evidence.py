@@ -506,16 +506,149 @@ confirms_type = 6
         self.assertIsNone(self.summary["result"])
         self.assertEqual(self.summary["attempts"], [])
 
-    def test_unfinished_setup_does_not_pass_and_has_no_step_time(self):
-        with mock.patch(
-            "desk.scenario._copy_artifacts", side_effect=DeskError("no copy")
+    def test_refused_before_reboot_is_not_an_expected_disconnect(self):
+        self.run.ssh_port = 2222
+        self.run.user = "tester"
+        refusal = b"ssh: connect to host 127.0.0.1 port 2222: Connection refused\n"
+        with (
+            mock.patch("desk.guest.ssh_argv", return_value=["ssh"]),
+            mock.patch("desk.guest.subprocess") as transport,
+            mock.patch("desk.guest.time.sleep"),
+            mock.patch("desk.runs.host_state", return_value="VM running"),
         ):
-            self.execute('[[step]]\nexec = "true"\n', 2)
-        self.report()
+            transport.run.return_value = subprocess.CompletedProcess(
+                [], 255, b"", refusal
+            )
+            said = self.execute('[[step]]\nexec = "reboot"\nrc = 255\n', 2)
+        self.assertEqual(transport.run.call_count, 3)
+        self.assertNotIn("PASS", said)
+        (step,) = [ev for ev in self.events if "step" in ev]
+        self.assertEqual(step["outcome"], "not_checked")
+        self.assertIn("Connection refused", step["detail"])
+        md = self.report()
+        self.assertIn("result: NOT CHECKED", md)
+        self.assertIn("not checked at step 1 (exec reboot)", md)
+        self.assertIn("Connection refused", md)
+        self.assertIn("[output](step-output/", md)
         self.assertEqual(self.summary["result"], "not_checked")
-        (attempt,) = self.summary["attempts"]
-        self.assertGreaterEqual(attempt["setup_seconds"], 0)
-        self.assertIsNone(attempt["steps_seconds"])
+        (saved,) = self.summary["attempts"][0]["steps"]
+        self.assertEqual(
+            (saved["step"], saved["reason"]), (1, "ssh_connection_refused")
+        )
+        self.assertNotIn("reboot", str(self.summary))
+
+    def test_guest_exit_and_reboot_disconnect_can_both_be_expected(self):
+        answers = [
+            subprocess.CompletedProcess(
+                [],
+                255,
+                b"finished\n",
+                b"kex_exchange_identification: read: Connection reset by peer\n",
+            ),
+            subprocess.CompletedProcess(
+                [], 255, b"restarting\n", b"client_loop: send disconnect: Broken pipe\n"
+            ),
+        ]
+        with mock.patch("desk.guest.ssh_run", side_effect=answers) as ssh:
+            self.execute(
+                '[[step]]\nexec = "echo finished; exit 255"\nrc = 255\noutput = "finished"\n'
+                '[[step]]\nroot = "echo restarting; reboot"\nrc = 255\noutput = "restarting"\n',
+                0,
+            )
+        self.assertEqual(ssh.call_count, 2)
+        self.assertIn("result: passed, 2 of 2 steps passed", self.report())
+
+    def test_ssh_negotiation_is_not_a_reboot_disconnect(self):
+        self.run.ssh_port = 2222
+        refusal = b"Unable to negotiate with 127.0.0.1 port 2222: no matching host key type found\n"
+        with (
+            mock.patch(
+                "desk.guest.ssh_run",
+                return_value=subprocess.CompletedProcess([], 255, b"", refusal),
+            ),
+            mock.patch("desk.runs.host_state", return_value="VM running"),
+        ):
+            self.execute('[[step]]\nexec = "reboot"\nrc = 255\n', 2)
+        self.assertIn("Unable to negotiate", self.report())
+        self.assertEqual(
+            self.summary["attempts"][0]["steps"][0]["reason"], "ssh_negotiation"
+        )
+
+    def test_agent_failure_stops_even_a_soft_step_but_a_reply_can_fail_the_check(self):
+        from desk import winagent
+
+        self.run.agent_port = 1234
+        steps = '[[step]]\ngui = ["cmd.exe"]\nrc = 0\nsoft = true\n[[step]]\nexec = "true"\n'
+        for error, reason in (
+            (winagent.AgentBusy("still busy"), "agent_busy"),
+            (winagent.AgentGone("agent ended"), "agent_gone"),
+        ):
+            with (
+                self.subTest(reason=reason),
+                mock.patch("desk.winagent.request", side_effect=error),
+                mock.patch("desk.steps.time.sleep"),
+            ):
+                self.events.clear()
+                said = self.execute(steps, 2)
+                self.assertIn(str(error), said)
+                md = self.report()
+                self.assertIn("not checked at step 1", md)
+                self.assertIn(str(error), md)
+                (saved,) = self.summary["attempts"][0]["steps"]
+                self.assertTrue(saved["guest_unavailable"])
+                self.assertEqual(
+                    (saved["outcome"], saved["reason"]), ("not_checked", reason)
+                )
+                self.events.clear()
+                self.execute('[[step]]\nexpect = "Done"\ntimeout = 0.01\n', 2)
+                self.assertIn(str(error), self.report())
+                self.assertEqual(
+                    self.summary["attempts"][0]["steps"][0]["reason"], reason
+                )
+        with mock.patch("desk.winagent.request", return_value={"code": 2}):
+            self.events.clear()
+            self.execute('[[step]]\ngui = ["cmd.exe"]\nrc = 0\n', 1)
+            self.assertIn("exit 2 (expected 0)", self.report())
+            self.assertEqual(self.summary["result"], "failed")
+
+    def test_unfinished_setup_does_not_pass_and_has_no_step_time(self):
+        for count in (0, 1):
+            with (
+                self.subTest(count=count),
+                mock.patch(
+                    "desk.scenario._copy_artifacts", side_effect=DeskError("no copy")
+                ),
+            ):
+                self.events.clear()
+                self.execute('[[step]]\nexec = "true"\n' * count, 2)
+                setup = next(ev for ev in self.events if "setup" in ev)
+                self.assertEqual(
+                    (setup["setup"], setup["detail"]), ("not_checked", "no copy")
+                )
+                md = self.report()
+                self.assertIn(f"result: NOT CHECKED, 0 of {count} steps passed", md)
+                self.assertIn("setup (artifact_copy) NOT CHECKED: no copy", md)
+                self.assertEqual(self.summary["result"], "not_checked")
+                (attempt,) = self.summary["attempts"]
+                self.assertEqual(attempt["setup_stage"], "artifact_copy")
+                self.assertGreaterEqual(attempt["setup_seconds"], 0)
+                self.assertIsNone(attempt["steps_seconds"])
+
+    def test_setup_failure_in_a_series_counts_only_the_good_run(self):
+        with mock.patch(
+            "desk.scenario._copy_artifacts", side_effect=[None, DeskError("no copy")]
+        ):
+            said = self.execute('[[step]]\nhost = ["true"]\n', 2, "--repeat", "2")
+        self.assertIn("NOT CHECKED: setup (artifact_copy): no copy", said)
+        self.assertIn("1 of 2 runs counted, 1 not checked", said)
+        self.assertIn("result: NOT CHECKED", self.report())
+        self.assertEqual(
+            [a["result"] for a in self.summary["attempts"]], ["passed", "not_checked"]
+        )
+        self.start([])
+        verdict, history = self.report().split("## Timeline")
+        self.assertNotIn("no copy", verdict)
+        self.assertIn("no copy", history)
 
     def test_build_time_is_not_artifact_lookup_and_commands_stay_out(self):
         steps = '[build]\nrun = "echo private"\n[[step]]\nhost = ["true"]\n'

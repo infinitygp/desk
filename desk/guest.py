@@ -123,22 +123,32 @@ def _ps_argument(arg: str) -> str:
     return "'" + arg.replace("'", "''") + "'"
 
 
-def _ssh_said(r: subprocess.CompletedProcess, port: int, before: bool = False) -> bool:
-    """Whether the last line of stderr is ssh's own (at LogLevel=ERROR) saying that it did not reach
-    the guest or lost it; `before`: in a way that leaves no command started (the handshake), so it
-    can be tried again. Errors that ssh logs at INFO (a connection closed) leave no line at all."""
+def _ssh_failure(r: subprocess.CompletedProcess, port: int) -> str | None:
+    """Classify ssh's last diagnostic at LogLevel=ERROR, without copying guest output."""
     lines = (r.stderr or b"").decode(errors="replace").strip().splitlines()
     if r.returncode != 255 or not lines:
-        return False
+        return None
     host = rf"127\.0\.0\.1 port {port}"
-    started = (r"kex_exchange_identification: ", rf"ssh: connect to host {host}: ",
-               rf"banner exchange: Connection to {host}: ")
-    during = (rf"\S+: Connection to {host}: ", r"client_loop: ", r"\S+@127\.0\.0\.1: Permission denied \(",
-              r"mux_client_")
-    if before:
-        # A command that printed nothing yet: one that runs ssh itself and fails so is not run thrice.
-        return not r.stdout and re.match("|".join(started), lines[-1]) is not None
-    return re.match("|".join(started + during), lines[-1]) is not None
+    line = lines[-1]
+    if re.match(rf"\S+: Connection to {host}: |client_loop: |mux_client_", line):
+        return "ssh_disconnect"
+    # With stdout the command started; it may itself have run ssh.
+    if r.stdout:
+        return None
+    if re.match(rf"ssh: connect to host {host}: Connection refused", line):
+        return "ssh_connection_refused"
+    if re.match(
+        rf"kex_exchange_identification: |ssh: connect to host {host}: |banner exchange: Connection to {host}: ",
+        line,
+    ):
+        return "ssh_handshake"
+    if re.match(
+        rf"Unable to negotiate with {host}: |Host key verification failed\.", line
+    ):
+        return "ssh_negotiation"
+    if re.match(r"\S+@127\.0\.0\.1: Permission denied \(", line):
+        return "ssh_authentication"
+    return None
 
 
 def ssh_run(port: int, user: str, command: str, *, capture: bool = False, input: bytes | None = None,
@@ -147,7 +157,11 @@ def ssh_run(port: int, user: str, command: str, *, capture: bool = False, input:
     # nothing was started, so the command is sent again rather than reported as failed.
     for pause in (1, 2, None):
         r = subprocess.run([*ssh_argv(port, user), command], input=input, capture_output=capture, timeout=timeout)
-        if pause is None or not capture or not _ssh_said(r, port, before=True):
+        if (
+            pause is None
+            or not capture
+            or _ssh_failure(r, port) not in ("ssh_connection_refused", "ssh_handshake")
+        ):
             return r
         time.sleep(pause)
 
@@ -155,23 +169,47 @@ def ssh_run(port: int, user: str, command: str, *, capture: bool = False, input:
 class NoConnection(DeskError):
     """ssh did not reach the guest or lost it: desk could not ask, nothing failed in the guest."""
 
+    def __init__(self, message: str, reason: str = "ssh_unavailable"):
+        super().__init__(message)
+        self.reason = reason
 
-def connected(r: subprocess.CompletedProcess, what: str) -> subprocess.CompletedProcess:
+
+def connected(
+    r: subprocess.CompletedProcess, what: str, reason: str = "ssh_unavailable"
+) -> subprocess.CompletedProcess:
     """ssh exits 255 when it did not reach the guest or lost it: then there is no answer, which
     callers must not read as an empty one (no failed units, no console errors)."""
     if r.returncode == 255:
         why = (r.stderr or b"").decode(errors="replace").strip()[-300:]
-        raise NoConnection(f"{what}: no SSH connection to the guest" + (f" ({why})" if why else ""))
+        raise NoConnection(
+            f"{what}: no SSH connection to the guest" + (f" ({why})" if why else ""),
+            reason,
+        )
     return r
 
 
-def lost(r: subprocess.CompletedProcess, port: int, user: str, what: str) -> None:
+def lost(
+    r: subprocess.CompletedProcess,
+    port: int,
+    user: str,
+    what: str,
+    *,
+    allow_disconnect: bool = False,
+) -> None:
     """NoConnection when a command's 255 was ssh's own: ssh said so last, or the guest does not
     answer `exit 0` either. A program may exit 255 itself (`return -1`), and that is its result,
     not desk's failure; a connection lost for a moment answers the `exit 0` and only ssh's line tells."""
-    if r.returncode == 255 and (_ssh_said(r, port)
-                                or ssh_run(port, user, "exit 0", capture=True, timeout=30).returncode == 255):
-        connected(r, what)
+    if r.returncode != 255:
+        return
+    reason = _ssh_failure(r, port)
+    # A reboot may close the connection silently and leave no guest to probe.
+    if allow_disconnect and reason in (None, "ssh_disconnect"):
+        return
+    if (
+        reason
+        or ssh_run(port, user, "exit 0", capture=True, timeout=30).returncode == 255
+    ):
+        connected(r, what, reason or "ssh_unavailable")
 
 
 def _why(r: subprocess.CompletedProcess | None) -> str:

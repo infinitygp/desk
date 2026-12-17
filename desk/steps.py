@@ -9,7 +9,7 @@ from pathlib import Path
 
 import libvirt
 
-from . import a11y, display, guest
+from . import a11y, display, guest, winagent
 from .config import DeskError, ImageSpec, NotDone
 
 
@@ -46,8 +46,6 @@ class Steps:
         dom = self.target.dom()
         before = display.screen_hash(dom)
         if self.spec.family == "windows":
-            from . import winagent
-
             winagent.request(self.target, cmd="run", file=argv[0], args=list(argv[1:]) or None, env=env or None)
         else:
             r = guest.ssh_run(self.target.ssh_port, self.target.user,
@@ -86,6 +84,8 @@ class Steps:
                 return fit[0]
             if time.monotonic() > deadline:
                 # Also where an earlier look read it: what the last one could not read is not known.
+                if isinstance(error, (winagent.AgentGone, winagent.AgentBusy)):
+                    raise error
                 if error is not None:
                     raise a11y.Unread(f"the accessibility tree could not be read within {timeout:.0f}s: {error}")
                 if hits:
@@ -116,6 +116,8 @@ class Steps:
             except DeskError as e:
                 error = e
             if time.monotonic() > deadline:
+                if isinstance(error, (winagent.AgentGone, winagent.AgentBusy)):
+                    raise error
                 if error:
                     raise a11y.Unread(f"the accessibility tree could not be read within {timeout:.0f}s: {error}")
                 raise DeskError(f"{name!r} is still on screen")

@@ -85,6 +85,9 @@ How a lost connection is told from a command's own exit code 255, and what is se
 - When ssh prints nothing (a closed connection is logged at INFO), it is told by `exit 0`
   failing too.
 - A connection the guest resets in the handshake started nothing, so it is sent again.
+- `rc = 255` accepts a guest exit of 255 or a disconnect during a command such
+  as a reboot. It does not accept a refused connection, a failed handshake after
+  retries or rejected authentication. These stop the scenario before a result.
 
 ## Host steps
 
@@ -261,8 +264,13 @@ All durations are **seconds on the host's monotonic clock**. `null` means no mea
 `result` is `passed`, `failed` (expectation), `not_checked` (technical stop),
 `interrupted` (Ctrl-C), `incomplete` (missing steps without a known failure) or
 `unclassified` (legacy failure). `stop` identifies a setup failure or interruption,
-otherwise null. Each step has its number, `kind`, `outcome` (including `skipped`) and
-`guest_unavailable` (lost SSH or session agent). An interrupted step supplies time,
+otherwise null. `setup_stage` names the operation that failed (for example
+`artifact_copy`), even for a scenario with no steps. Each step has its number,
+`kind`, `outcome` (including `skipped`) and `guest_unavailable` (lost SSH or
+unavailable session agent). When known, `reason` distinguishes
+`ssh_connection_refused`, `ssh_handshake`, `ssh_negotiation`, `ssh_authentication`, `ssh_disconnect`,
+`ssh_unavailable`, `agent_busy` and `agent_gone`. The full diagnostic stays in
+`log.jsonl` and `report.md`. An interrupted step supplies time,
 not a retained result. `typing` counts passing inputs by `readback`, `indirect`,
 `unconfirmed` and `unknown` (no verification data).
 

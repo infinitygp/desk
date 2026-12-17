@@ -266,7 +266,7 @@ def ensure_visible(run, spec: dict) -> tuple[int, int]:
     """Scroll the matched node into view without clicking it."""
     try:
         return _visible_point(run, spec, verify=True)
-    except (NotVisible, guest.NoConnection, winagent.AgentGone, NotDone):
+    except (NotVisible, guest.NoConnection, winagent.AgentGone, winagent.AgentBusy, NotDone):
         raise
     except DeskError as e:
         raise NotDone(f"could not check visibility of {called(spec)}: {e}") from e

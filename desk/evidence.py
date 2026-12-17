@@ -464,13 +464,19 @@ def _step_ranges(numbers: list[int]) -> str:
     return ", ".join(ranges)
 
 
-def _failure(outcomes: set) -> str:
-    # A technical stop excludes this run from --repeat, even after a soft failure.
-    if "not_checked" in outcomes:
-        return "NOT CHECKED"
-    if "failed" in outcomes:
-        return "FAILED"
-    return "FAILED (unclassified)"
+def _verdict(outcome: str | None) -> str:
+    return {
+        "passed": "passed",
+        "not_checked": "NOT CHECKED",
+        "failed": "FAILED",
+        "incomplete": "INCOMPLETE",
+        "interrupted": "INCOMPLETE",
+    }.get(outcome, "FAILED (unclassified)")
+
+
+def _setup_failure(ev: dict) -> str:
+    stage = f" ({ev['setup_stage']})" if "setup_stage" in ev else ""
+    return f"setup{stage} NOT CHECKED: {ev.get('detail') or 'no reason recorded'}"
 
 
 def collect(run, diff: bool = False, *, deferred: summary.Report | None = None) -> Path:
@@ -562,11 +568,22 @@ def collect(run, diff: bool = False, *, deferred: summary.Report | None = None) 
                       if "build" in ev and ev.get("scenario") == scenario["scenario"]), None)
         if built:
             md.append(f"- build: {built}")
-        result = _failure({ev.get("outcome") for ev in failed}) if failed else "INCOMPLETE" if missing else "passed"
+        result = _verdict(metrics.data["result"])
         md.append(
             f"- result: {result}, {passed} of {total} steps passed"
             + (f", {skipped} skipped on {run.image} (only)" if skipped else "")
         )
+        latest = metrics.data["attempts"][-1]
+        if latest["stop"] == "not_checked":
+            setup = next(
+                ev
+                for ev in events
+                if ev.get("attempt") == latest["id"]
+                and ev.get("setup") == "not_checked"
+            )
+            md.append(f"- {_setup_failure(setup)}")
+        elif latest["stop"] == "interrupted":
+            md.append("- scenario interrupted")
         md.extend(_typing_summary(last))
         if missing:
             md.append(f"- steps not checked for this version: {_step_ranges(missing)}")
@@ -682,8 +699,10 @@ def collect(run, diff: bool = False, *, deferred: summary.Report | None = None) 
             )
             if "build" in ev:
                 md.append(f"  - build: {ev['build']}")
+        elif ev.get("setup") == "not_checked":
+            md.append(f"- {stamp} {_setup_failure(ev)}")
         elif "step" in ev and "ok" in ev:
-            mark = "ok" if ev["ok"] else _failure({ev.get("outcome")})
+            mark = "ok" if ev["ok"] else _verdict(ev.get("outcome"))
             if ev.get("kind") == "shot" and not ev["ok"]:
                 # The diagnostic shot after a failure is a separate capture.
                 metrics.missing["screenshot"] += 1
