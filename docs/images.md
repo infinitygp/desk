@@ -33,7 +33,7 @@ means the same on every host, and `desk up` of an image the host has not defined
 | `arch` | distro | official cloud image: users by cloud-init (NoCloud seed), the rest by `install.sh` | rolling; no Secure Boot, no Firefox |
 | `debian` | distro, version 13 | official cloud image (generic: the genericcloud one's kernel drives no display), likewise | Firefox ESR |
 | `ubuntu` | distro, version 26.04 | official cloud image, likewise | Firefox from Mozilla's repository; no Chromium (Ubuntu has only its snap) |
-| `windows-11` | distro | evaluation ISO + `autounattend.xml` on a second CD | comes with its desktop; 90-day evaluation, reinstalled by `desk maintain` |
+| `windows` | distro, `windows-11` (26H2), `windows-11.25h2` (25H2) | [evaluation ISO](windows.md#installation) + `autounattend.xml` on a second CD | comes with its desktop; 90-day evaluation, reinstalled by `desk maintain` |
 | `openwrt` | distro, version 25.12 | the release's disk image (x86-64 ext4 combined, EFI), grown and preconfigured offline | no desktop: BusyBox ash, procd, apk, LuCI |
 | `gnome` | desktop | the Workstation's packages (Fedora), the gnome group (Arch), gnome-core (Debian), ubuntu-desktop-minimal (Ubuntu), automatic login; shell extension, settings for steady screenshots | |
 | `kde` | desktop | Plasma on Wayland, logged in by Plasma Login Manager (Fedora, Arch) or SDDM (Debian, Ubuntu) | |

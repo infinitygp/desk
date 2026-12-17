@@ -144,7 +144,7 @@ New-ItemProperty "$wupolicy\AU" -Name UseWUServer -Value 1 -PropertyType DWord -
 $tasks = @{
     '\Microsoft\Windows\InstallService\' = 'ScanForUpdates', 'ScanForUpdatesAsUser', 'SmartRetry'
     '\Microsoft\Windows\LanguageComponentsInstaller\' = 'Installation', 'ReconcileLanguageResources'
-    '\Microsoft\Windows\Setup\' = @('PITRTask')
+    '\Microsoft\Windows\Setup\' = @(@SETUP_TASKS@)
     '\Microsoft\Windows\DirectX\' = @('DirectXDatabaseUpdater')
 }
 foreach ($path in $tasks.Keys) { $tasks[$path] | ForEach-Object { Disable-ScheduledTask -TaskPath $path -TaskName $_ | Out-Null } }

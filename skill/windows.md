@@ -4,6 +4,11 @@ Part of the desk skill ([SKILL.md](SKILL.md)); the commands and pitfalls there a
 
 ## Windows guests
 
+Use `desk up windows-11` for 26H2 (build 26300) or `desk up windows-11.25h2` for
+25H2 (build 26200). In scenarios `only = ["windows"]` matches both, `only = ["windows-11"]`
+only 26H2 and its variants. Quote the dotted name in a build table: `[build.image."windows-11.25h2"]`.
+A saved copy matches the release of its source, even if its own name starts with `windows-11-`.
+
 - `desk exec -- CMD` runs PowerShell as `tester`, who is an administrator with a full token, so
   `--root` changes nothing; `desk exec --agent -- CMD` runs as SYSTEM (session 0, no desktop).
   Quoting is safe: commands reach PowerShell encoded.

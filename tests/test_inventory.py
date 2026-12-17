@@ -378,7 +378,7 @@ class Removal(ImageFixture):
         self,
     ):
         shipped = config.HOME / "shipped"
-        distro = shipped / "distros" / self.base
+        distro = shipped / "distros" / self.spec.dir.name
         shutil.copytree(self.spec.dir, distro)
         with mock.patch.object(config, "BLOCK_ROOTS", (shipped, config.CONFIG_DIR)):
             before = self.show()

@@ -106,9 +106,9 @@ def cmd_image(args) -> None:
         users = [n for n in list_images() if config.derived_from(n) == args.name]
         with addons.definitions_lock():
             config.remove_image(args.name)
-        # NAME and NAME.VERSION: NAME* is also the builds of the images whose names begin with it.
+        # NAME.* also matches another release (windows-11 and windows-11.25h2).
         roots = (WARM,) if variant else (BASE,) if derived else (BASE, WARM)
-        builds = ", ".join(f"{d / args.name}, {d / args.name}.*" for d in roots)
+        builds = ", ".join(f"{d / args.name}, {d / args.name}.YYYYmmdd-HHMMSS" for d in roots)
         print(f"removed {args.name}; its builds stay until deleted by hand ({builds})")
         if users:
             # Their disks are whole, but what a run of them is set up with comes from the source's definition.

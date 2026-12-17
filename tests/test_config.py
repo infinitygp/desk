@@ -459,6 +459,27 @@ class VersionedDistros(HostFiles):
         self.assertEqual(config.add_command("fedora-45-gnome"), "desk image add fedora-45 gnome")
         self.assertIsNone(config.add_command("fedora-45-kde"))
 
+    def test_windows_releases_share_setup_but_not_installs_or_release_specific_addons(self):
+        self.images()
+        self.addon("office", 'distros = ["windows-11"]\n')
+        config.add_image("windows-11", None, ["office"], {})
+        config.add_image("windows-11.25h2", None, [], {})
+        newer, older = load_image("windows-11"), load_image("windows-11.25h2")
+        self.assertEqual(load_image("windows-11-office").base, newer.name)
+        with self.assertRaisesRegex(DeskError, r"office works on windows-11, not on windows-11\.25h2"):
+            config.add_image(older.name, None, ["office"], {})
+        self.assertEqual(config.add_command(older.name), "desk image add windows-11.25h2")
+        self.assertIsNone(older.base)
+        self.assertNotEqual(newer.base_disk, older.base_disk)
+        self.assertNotEqual(newer.warm_dir, older.warm_dir)
+        self.assertEqual(newer.iso, "win11-26h2-enterprise-eval.iso")
+        self.assertEqual(older.iso, "win11-25h2-enterprise-eval.iso")
+        self.assertNotEqual(newer.iso_url, older.iso_url)
+        self.assertNotEqual(newer.iso_sha256, older.iso_sha256)
+        self.assertEqual(newer.unattend, older.unattend)
+        self.assertEqual(newer.provision_scripts, older.provision_scripts)
+        self.assertEqual((newer.windows_setup_tasks, older.windows_setup_tasks), (["PITRTask"], []))
+
     def test_the_blocks_name_or_a_version_not_tried_is_no_distro_to_build(self):
         self.images()
         with self.assertRaisesRegex(DeskError, "^fedora needs a version: fedora-44, fedora-45$"):

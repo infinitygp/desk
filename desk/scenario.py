@@ -193,6 +193,12 @@ def split_windows(command: str) -> list[str]:
     return args
 
 
+def _build_table(image: str) -> str:
+    # A dot in a version would start another TOML key.
+    key = image if re.fullmatch(r"[a-zA-Z0-9_-]+", image) else json.dumps(image, ensure_ascii=False)
+    return f"[build.image.{key}]"
+
+
 def load(path: Path) -> dict:
     try:
         with path.open("rb") as f:
@@ -234,10 +240,10 @@ def load(path: Path) -> dict:
     if not isinstance(variants, dict) or not all(isinstance(v, dict) for v in variants.values()):
         raise DeskError(f"{path}: [build.image.NAME] tables give the build of another image")
     for name, variant in variants.items():
-        _check_build(path, variant, f"[build.image.{name}]")
+        _check_build(path, variant, _build_table(name))
     if variants and set(others) - set(variants):
         raise DeskError(f"{path}: [build] is for {data['image']} and {', '.join(sorted(variants))}; add a "
-                        + ", ".join(f"[build.image.{x}]" for x in sorted(set(others) - set(variants)))
+                        + ", ".join(_build_table(x) for x in sorted(set(others) - set(variants)))
                         + " table for the images it lists")
     if not isinstance(data.get("step", []), list) or not all(isinstance(s, dict) for s in data.get("step", [])):
         raise DeskError(f"{path}: steps are [[step]] tables")
@@ -334,10 +340,12 @@ def image_blocks(name: str) -> set[str]:
     found: set[str] = set()
     while name and name not in found:
         found.add(name)
-        parts = parse_name(name)
+        # A saved copy's name is arbitrary: windows-11-25h2-prep need not be based on windows-11.
+        source = derived_from(name)
+        parts = None if source else parse_name(name)
         if parts:
             found |= {parts[0], blocks("distros")[parts[0]].name, *([parts[1]] if parts[1] else []), *parts[2]}
-        name = derived_from(name)
+        name = source
     return found
 
 
@@ -401,7 +409,7 @@ def for_image(data: dict, image: str) -> dict:
     if variants and image != data["image"]:
         if image not in variants:
             raise DeskError(f"[build] is for {data['image']} and {', '.join(sorted(variants))}, not {image}: "
-                            f"add a [build.image.{image}] table")
+                            f"add a {_build_table(image)} table")
         build.update(variants[image])
     return {**data, "build": build}
 

@@ -24,7 +24,7 @@ the desktop, a boot, SELinux, polkit, reboots.
 
 Read the file for your task before you start:
 
-- Windows guests (`windows-11`): [windows.md](windows.md)
+- Windows guests (`windows-11`, `windows-11.25h2`): [windows.md](windows.md)
 - What a Windows program does inside (files, registry, processes, ETW, packets, USB, pipes) and
   debugger servers in the guest: [observe.md](observe.md)
 - Cockpit plugins, also on phone-sized screens: [cockpit.md](cockpit.md)
@@ -332,8 +332,8 @@ desktop (Firefox from Mozilla's repository, no Chromium); `fedora-44-kde`, `arch
 distros come with Xfce and Cinnamon too, on X11 (`fedora-44-xfce`, `ubuntu-26.04-cinnamon`; no
 `--scale` there); `arch-hyprland`,
 `debian-13-hyprland` and `ubuntu-26.04-hyprland` run Hyprland, tiling, with GNOME's calculator and
-editor (no Fedora: it has no Hyprland); `windows-11` is
-Windows 11 Enterprise (evaluation) for Windows builds and installers; `openwrt-25.12` is OpenWrt
+editor (no Fedora: it has no Hyprland); `windows-11` is Windows 11 Enterprise evaluation
+26H2, `windows-11.25h2` is 25H2; `openwrt-25.12` is OpenWrt
 25.12 without a desktop, for OpenWrt packages and LuCI apps; `macos-26` is macOS 26 for Intel
 Macs, on hosts that have reims-vgpu (macos.md). Images are as old as their last build
 (`desk image list` shows the date) unless the host renews them with `desk maintain`, by hand or

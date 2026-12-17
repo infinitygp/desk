@@ -183,6 +183,8 @@ class ImageSpec:
     install: list[str] | None = None
     # One script or several, run in order as root before the warm state is saved.
     provision: str | list[str] | None = None
+    # Scheduled tasks under Microsoft\Windows\Setup to disable in the Windows provisioning script.
+    windows_setup_tasks: list[str] | None = None
     # Directories (relative to the image) copied to /tmp/desk-provision/files before provisioning.
     files: list[str] | None = None
     # Python file with prepare(steps) (desk/steps.py), run on the host with real input once the

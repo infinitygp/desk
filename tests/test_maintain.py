@@ -59,12 +59,12 @@ class Due(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def build(self, root: str, age_days: float = 0, **meta) -> Path:
-        d = self.home / root / f"windows-11.2026100{len(list((self.home / root).glob('*.*'))) + 1}-030000" \
-            if (self.home / root).exists() else self.home / root / "windows-11.20261001-030000"
+        number = len(images.versions(self.home / root, self.spec.name)) + 1
+        d = self.home / root / f"{self.spec.name}.202610{number:02d}-030000"
         d.mkdir(parents=True)
         (d / "disk.qcow2").write_bytes(b"")
         (d / "meta.json").write_text(json.dumps({"created": time.time() - age_days * DAY, **meta}))
-        images.promote(self.home / root / "windows-11", d)
+        images.promote(self.home / root / self.spec.name, d)
         return d
 
     def test_base(self):
@@ -91,6 +91,21 @@ class Due(unittest.TestCase):
         self.assertEqual(maintain.base_reasons(self.spec), ["licence runs out in 5 days"])
         self.assertEqual(maintain.check_usable(self.spec),
                          ["the licence of windows-11 runs out in 5 days (desk maintain reinstalls it)"])
+
+    def test_windows_releases_renew_independently(self):
+        self.patch("desk.config.IMAGES", self.home / "images")
+        for name, days in (("windows-11", 60), ("windows-11.25h2", 5)):
+            config.add_image(name, None, [], {})
+            self.spec = load_image(name)
+            self.build("base", fingerprint=images.install_fingerprint(self.spec))
+            self.build("warm", expires=time.time() + days * DAY)
+        self.assertEqual(maintain.families(), {"windows-11": ["windows-11"], "windows-11.25h2": ["windows-11.25h2"]})
+        newer = load_image("windows-11")
+        self.assertTrue(newer.expiry)
+        self.assertEqual(self.spec.expiry, newer.expiry)
+        self.assertEqual(maintain.base_reasons(newer), [])
+        self.assertEqual(maintain.base_reasons(self.spec), ["licence runs out in 5 days"])
+        self.assertEqual(images.versions(config.BASE, newer.name), [newer.base_dir.resolve()])
 
     def test_an_expired_licence_stops_runs(self):
         warm = self.build("warm", expires=time.time() - 3 * DAY)

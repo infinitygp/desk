@@ -310,6 +310,11 @@ reboot = true
         with self.assertRaisesRegex(DeskError, r"\[build\] is for fedora-44-gnome and arch-gnome, debian-13-gnome, "
                                                r"not windows-11: add a \[build.image.windows-11\] table"):
             scenario.for_image(data, "windows-11")
+        with self.assertRaisesRegex(DeskError, r'add a \[build.image."windows-11\.25h2"\] table') as error:
+            scenario.for_image(data, "windows-11.25h2")
+        table = str(error.exception).split("add a ")[1].removesuffix(" table")
+        dotted = scenario.load(write(text + table + '\nrun = "make win"\n'))
+        self.assertEqual(scenario.for_image(dotted, "windows-11.25h2")["build"]["run"], "make win")
         plain = scenario.load(write('image = "a"\n[build]\nrun = "make"\nartifacts = ["x"]'))
         self.assertEqual(scenario.for_image(plain, "b")["build"], {"run": "make", "artifacts": ["x"]})  # as before
         for bad in ('image = "a"\n[build.image.b]\nrun = 3', 'image = "a"\n[build.image.b]\nimage = "c"',
@@ -1158,7 +1163,8 @@ class SeveralImages(unittest.TestCase):
     def test_only_matches_an_image_by_its_name_and_blocks(self):
         self.assertEqual(scenario.image_blocks("fedora-44-gnome-cockpit"),
                          {"fedora-44-gnome-cockpit", "fedora-44", "fedora", "gnome", "cockpit"})
-        self.assertEqual(scenario.image_blocks("windows-11"), {"windows-11"})
+        self.assertEqual(scenario.image_blocks("windows-11"), {"windows-11", "windows"})
+        self.assertEqual(scenario.image_blocks("windows-11.25h2"), {"windows-11.25h2", "windows"})
         data = scenario.load(write(self.FILE))
         close, quit_ = data["step"][1], data["step"][2]
         self.assertTrue(scenario.is_for(close, "arch-gnome"))
@@ -1177,6 +1183,16 @@ class SeveralImages(unittest.TestCase):
         data = scenario.load(write('image = "fedora-44-gnome"\nimages = ["fedora-45-gnome", "arch-gnome"]\n'
                                    '[[step]]\nexec = "true"\nonly = ["fedora"]\n[[step]]\nexec = "true"\nonly = ["arch"]\n'))
         self.assertEqual([st["only"] for st in data["step"]], [["fedora"], ["arch"]])
+
+    def test_only_uses_the_release_of_the_saved_disk_not_a_prefix_of_its_name(self):
+        sources = {"windows-11-25h2-prep": "windows-11.25h2", "another": "windows-11-25h2-prep",
+                   "windows-11-prep": "windows-11"}
+        with mock.patch.object(scenario, "derived_from", side_effect=sources.get):
+            self.assertEqual(scenario.image_blocks("another"),
+                             {"another", "windows-11-25h2-prep", "windows-11.25h2", "windows"})
+            self.assertFalse(scenario.is_for({"only": ["windows-11"]}, "windows-11-25h2-prep"))
+            self.assertTrue(scenario.is_for({"only": ["windows-11"]}, "windows-11-prep"))
+            self.assertFalse(scenario.is_for({"only": ["windows-11.25h2"]}, "windows-11-prep"))
 
     def test_mistakes_are_refused_before_anything_runs(self):
         for bad, said in (

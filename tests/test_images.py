@@ -174,6 +174,35 @@ class GuestSettings(unittest.TestCase):
         commands = [c for c in self.provisioned(openwrt) if c.endswith(" -s")]
         self.assertEqual(commands, ["DESK_TIMEZONE=Asia/Kolkata DESK_LAYOUT=us DESK_POSIX_TZ=IST-5:30 sh -s"])
 
+    def test_windows_setup_tasks_are_hashed_as_sent(self):
+        spec = load_image("windows-11")
+        sent = []
+
+        def copy(port, src, dest):
+            sent.append(Path(src).read_bytes())
+            return 0
+
+        with mock.patch.object(images.guest, "scp", side_effect=copy), \
+                mock.patch.object(images.guest, "ssh_run", return_value=subprocess.CompletedProcess([], 0)):
+            for tasks in (spec.windows_setup_tasks, []):
+                images.run_scripts(replace(spec, windows_setup_tasks=tasks), 1, spec.provision_scripts, {})
+        self.assertIn(b"@('PITRTask')", sent[0])
+        self.assertEqual(sent[1], sent[0].replace(b"@('PITRTask')", b"@()"))
+        self.assertNotEqual(images.warm_fingerprint(spec), images.warm_fingerprint(replace(spec, windows_setup_tasks=[])))
+        with self.assertRaisesRegex(DeskError, "sets no windows_setup_tasks"):
+            images.warm_fingerprint(replace(spec, windows_setup_tasks=None))
+
+        # The same bytes in the original, unversioned block must keep the same fingerprint.
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "distros" / spec.name
+            shutil.copytree(spec.dir, old)
+            (old / "provision.ps1").write_bytes(sent[0])
+            legacy = replace(spec, dir=old, windows_setup_tasks=None, provision=[str(old / "provision.ps1")],
+                             files=[str(old / "agent")], unattend=str(old / "autounattend.xml"),
+                             unattend_files=[str(old / "firstboot.ps1"), str(old / "agent")])
+            with mock.patch.object(images, "BLOCK_ROOTS", (*images.BLOCK_ROOTS, Path(tmp))):
+                self.assertEqual(images.warm_fingerprint(legacy), images.warm_fingerprint(spec))
+
     def test_windows_scripts_get_them_in_their_environment(self):
         spec = replace(load_image("windows-11"), timezone="America/New_York", layout="us")
         [command] = [c for c in self.provisioned(spec) if "provision.ps1" in c]
@@ -206,10 +235,31 @@ class Fetch(unittest.TestCase):
             cache = Path(tmp) / "cache"
             with mock.patch.object(images, "CACHE", cache), \
                     mock.patch.object(images, "_download", side_effect=lambda url, to: to.write_bytes(b"hello")) as download:
-                images._fetch(self.spec(openssh_msi_url="https://example.org/ssh.msi"), "openssh_msi", "openssh_msi")
-                download.assert_called_once_with("https://example.org/ssh.msi", cache / "ssh.msi")
+                got = images._fetch(self.spec(openssh_msi_url="https://example.org/ssh.msi"), "openssh_msi", "openssh_msi")
+                self.assertEqual(got, cache / "ssh.msi")
+                self.assertEqual(got.read_bytes(), b"hello")
+                self.assertEqual(download.call_args.args[0], "https://example.org/ssh.msi")
                 with self.assertRaisesRegex(images.DeskError, "no virtio_win_url"):
                     images._fetch(self.spec(virtio_win_url=None), "virtio_win_iso", "virtio_win")
+
+    def test_a_failed_windows_download_does_not_spoil_a_shared_installer(self):
+        # The second install finishes while the first is still downloading.
+        def download(url, to):
+            if fetch.call_count == 1:
+                to.write_bytes(b"partial")
+                other = images._fetch(spec, "openssh_msi", "openssh_msi")
+                self.assertEqual(other.read_bytes(), b"hello")
+                to.write_bytes(b"corrupt")
+            else:
+                to.write_bytes(b"hello")
+
+        spec = self.spec()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(images, "CACHE", Path(tmp)), \
+                mock.patch.object(images, "_download", side_effect=download) as fetch:
+            with self.assertRaisesRegex(images.DeskError, "openssh_msi_sha256"):
+                images._fetch(spec, "openssh_msi", "openssh_msi")
+            self.assertEqual(list(Path(tmp).iterdir()), [Path(tmp) / "ssh.msi"])
+            self.assertEqual((Path(tmp) / "ssh.msi").read_bytes(), b"hello")
 
     def test_windows_names_where_its_files_come_from(self):
         spec = load_image("windows-11")

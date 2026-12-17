@@ -88,8 +88,8 @@ class Release(unittest.TestCase):
             names = set(z.namelist())
             build = json.loads(z.read("BUILD.json"))
             provision = z.getinfo("images/desktops/gnome/provision.sh")
-        self.assertLessEqual({"__main__.py", "desk/cli.py", "desk/guest_a11y.py", "images/distros/windows-11/block.toml",
-                              "images/distros/windows-11/agent/agent.ps1", "skill/SKILL.md", "desk/release_signers"}, names)
+        self.assertLessEqual({"__main__.py", "desk/cli.py", "desk/guest_a11y.py", "images/distros/windows/block.toml",
+                              "images/distros/windows/agent/agent.ps1", "skill/SKILL.md", "desk/release_signers"}, names)
         self.assertFalse([n for n in names if n.startswith(("tests/", ".git", "dist/")) or "__pycache__" in n])
         self.assertEqual(build["version"], "v9.9.9-test")
         self.assertRegex(build["repo"], r"^[\w.-]+/[\w.-]+$")

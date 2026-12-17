@@ -94,13 +94,13 @@ guest; whatever talks to one is tried in one before it is committed:
   `git archive HEAD | tar -x -C ~/.cache/desk-check/tree`, then `~/.cache/desk-check/tree/bin/desk ...`,
   and remove the copy afterwards.
 
-### The Windows agent (`images/distros/windows-11/agent/`)
+### The Windows agent (`images/distros/windows/agent/`)
 
 It is copied into the guest at every warm-up, so it needs no reinstall. To try a change:
 
 ```bash
 bin/desk up windows-11 --name wagent
-bin/desk -r wagent push images/distros/windows-11/agent/agent.ps1 C:/desk/agent.ps1   # uia.ps1 likewise
+bin/desk -r wagent push images/distros/windows/agent/agent.ps1 C:/desk/agent.ps1   # uia.ps1 likewise
 bin/desk -r wagent reboot                                                    # logs in again, starts it
 ```
 

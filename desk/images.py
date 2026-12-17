@@ -102,11 +102,22 @@ def _settings(spec: ImageSpec, keys) -> str:
     return json.dumps(data, sort_keys=True, default=str)
 
 
+def _script_bytes(spec: ImageSpec, script: str) -> bytes:
+    data = spec.path(script).read_bytes()
+    if spec.family != "windows" or script not in spec.provision_scripts or b"@SETUP_TASKS@" not in data:
+        return data
+    if spec.windows_setup_tasks is None:
+        raise DeskError(f"{script} uses @SETUP_TASKS@ but {spec.name} sets no windows_setup_tasks")
+    tasks = ", ".join("'" + name.replace("'", "''") + "'" for name in spec.windows_setup_tasks)
+    return data.replace(b"@SETUP_TASKS@", tasks.encode())
+
+
 def _hash_files(h, spec: ImageSpec, rels: list[str]) -> None:
     for rel in rels:
         src = spec.path(rel).resolve()
         for f in [src] if src.is_file() else sorted(q for q in src.rglob("*") if q.is_file()):
-            h.update(_named(f, spec).encode() + b"\0" + f.read_bytes() + b"\0")
+            data = _script_bytes(spec, rel) if f == src else f.read_bytes()
+            h.update(_named(f, spec).encode() + b"\0" + data + b"\0")
 
 
 def install_fingerprint(spec: ImageSpec) -> str:
@@ -123,7 +134,10 @@ def install_fingerprint(spec: ImageSpec) -> str:
 def warm_fingerprint(spec: ImageSpec) -> str:
     """Everything a warm state depends on besides the base disk: the whole image definition and
     the provisioning scripts and files."""
-    h = hashlib.sha256(_settings(spec, {f.name for f in fields(spec)} - set(NOT_IN_GUEST)).encode())
+    # Count the Setup task list once, in the rendered script. An existing release that gets
+    # the exact script it had before templating keeps its warm state.
+    keys = {f.name for f in fields(spec)} - set(NOT_IN_GUEST) - {"windows_setup_tasks"}
+    h = hashlib.sha256(_settings(spec, keys).encode())
     _hash_files(h, spec, spec.provision_scripts + list(spec.files or []) + ([spec.prepare] if spec.prepare else []))
     return h.hexdigest()
 
@@ -249,8 +263,15 @@ def _fetch(spec: ImageSpec, file: str, source: str) -> Path:
         if not url:
             raise DeskError(f"{target} missing and no {source}_url to fetch it from")
         CACHE.mkdir(parents=True, exist_ok=True)
-        _download(url, target)
-    if sha256 and _checksum(target) != sha256:
+        # Two Windows releases can be built at once. They share the driver and SSH
+        # installers, but must never write the same partial file.
+        with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+            staged = Path(tmp) / target.name
+            _download(url, staged)
+            if sha256 and _checksum(staged) != sha256:
+                raise DeskError(f"{url} does not match {source}_sha256; check the URL and checksum")
+            staged.replace(target)
+    elif sha256 and _checksum(target) != sha256:
         raise DeskError(f"{target} does not match {source}_sha256; delete it to download again")
     return target
 
@@ -623,7 +644,11 @@ def run_scripts(spec: ImageSpec, port: int, scripts: list[str], env: dict[str, s
             if spec.family == "windows":
                 # Not piped to `-Command -`: PowerShell reads that like an interactive prompt and
                 # silently skips a multi-line block at the end of the script.
-                if guest.scp(port, str(spec.path(script)), f"{spec.root_user}@127.0.0.1:C:/desk/provision.ps1") != 0:
+                with tempfile.TemporaryDirectory() as tmp:
+                    rendered = Path(tmp) / "provision.ps1"
+                    rendered.write_bytes(_script_bytes(spec, script))
+                    copied = guest.scp(port, str(rendered), f"{spec.root_user}@127.0.0.1:C:/desk/provision.ps1")
+                if copied != 0:
                     r = subprocess.CompletedProcess([], 255, b"", b"copying the script failed")
                 else:
                     # The SSH session is PowerShell's, whose environment the script inherits.

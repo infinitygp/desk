@@ -465,17 +465,17 @@ class ImageCommands(unittest.TestCase):
         code, out, _ = self.desk("image", "rm", "fedora-44-gnome-cockpit")
         self.assertEqual(code, 0)
         warm = config.WARM / "fedora-44-gnome-cockpit"
-        self.assertIn(f"its builds stay until deleted by hand ({warm}, {warm}.*)\n", out)
+        self.assertIn(f"its builds stay until deleted by hand ({warm}, {warm}.YYYYmmdd-HHMMSS)\n", out)
         self.assertEqual(sorted(p.name for p in self.images.iterdir()), ["fedora-44-gnome.toml"])
         code, out, _ = self.desk("image", "rm", "fedora-44-gnome")
         base, warm = config.BASE / "fedora-44-gnome", config.WARM / "fedora-44-gnome"
-        self.assertIn(f"({base}, {base}.*, {warm}, {warm}.*)\n", out)
+        self.assertIn(f"({base}, {base}.YYYYmmdd-HHMMSS, {warm}, {warm}.YYYYmmdd-HHMMSS)\n", out)
         # A variant whose file is broken has warm builds only all the same.
         self.assertEqual(self.desk("image", "add", "fedora-44", "gnome", "--addon", "cockpit")[0], 0)
         (self.images / "fedora-44-gnome-cockpit.toml").write_text("distro = \n")
         code, out, _ = self.desk("image", "rm", "fedora-44-gnome-cockpit")
         warm = config.WARM / "fedora-44-gnome-cockpit"
-        self.assertIn(f"({warm}, {warm}.*)\n", out)
+        self.assertIn(f"({warm}, {warm}.YYYYmmdd-HHMMSS)\n", out)
 
     def derive(self, name: str = "xlu", source: str = "windows-11"):
         """A derived image whose build is under a base of its own."""
@@ -526,7 +526,7 @@ class ImageCommands(unittest.TestCase):
         code, out, _ = self.desk("image", "rm", "xlu")
         self.assertEqual(code, 0)
         base = home / "base" / "xlu"
-        self.assertIn(f"removed xlu; its builds stay until deleted by hand ({base}, {base}.*)\n", out)
+        self.assertIn(f"removed xlu; its builds stay until deleted by hand ({base}, {base}.YYYYmmdd-HHMMSS)\n", out)
         self.assertEqual(list(self.images.iterdir()), [])
         # The builds are left without a definition, as for any image.
         code, out, _ = self.desk("image", "list")
@@ -648,6 +648,8 @@ class ImageCommands(unittest.TestCase):
         self.assertRegex(out, r"\n  fedora +Fedora, installed over the network with a kickstart\.\n"
                               r"    fedora-44 +desktops: gnome, kde, xfce, cinnamon\n    fedora-45 +desktops: gnome\n")
         self.assertRegex(out, r"\n  debian +Debian: .*\(desktops: gnome, kde\b.*\)\n    debian-13\n")
+        self.assertRegex(out, r"\n  windows +Windows 11 Enterprise evaluation .*windows-11 is 26H2.*"
+                              r"windows-11\.25h2 is 25H2.*\n    windows-11\n    windows-11\.25h2\n")
         self.assertNotRegex(out, r"\n  fedora-44 ")
         self.assertRegex(out, r"addons\n(  .*\n)*  cockpit +Cockpit.*\(distros: fedora-44, fedora-45\)")
         own = config.CONFIG_DIR / "addons" / "my-lang"

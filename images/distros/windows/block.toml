@@ -1,12 +1,9 @@
-# Windows 11 Enterprise evaluation (26H2, 90 days; `desk maintain` reinstalls it before it runs out).
+# Windows 11 Enterprise evaluation (90 days): windows-11 is 26H2, windows-11.25h2 is 25H2.
 installer = "windows"
 os_variant = "win11"
 memory_mib = 6144
 vcpus = 4
 disk_gb = 64
-iso = "win11-26h2-enterprise-eval.iso"
-iso_url = "https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&culture=en-us&country=us"
-iso_sha256 = "bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38"
 unattend = "autounattend.xml"
 # Copied to the answer-file CD next to autounattend.xml; firstboot.ps1 runs at the first logon.
 unattend_files = ["firstboot.ps1", "agent"]
@@ -31,6 +28,7 @@ reboot = "shutdown.exe /r /t 0 /f"
 poweroff = "shutdown.exe /s /t 0 /f"
 boot_id = "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToFileTimeUtc()"
 provision = "provision.ps1"
+windows_setup_tasks = ["PITRTask"]
 # Windows has no way to restart just the desktop session from SSH; a reboot logs in again.
 relogin = "shutdown.exe /r /t 0 /f"
 # Refreshed in C:\desk at every warm-up, so agent fixes do not need a new install.
@@ -78,3 +76,15 @@ $purge = 4; exit [Desk.Memory]::NtSetSystemInformation(80, [ref]$purge, 4)
 sound = "ich9"
 # Minutes left of the evaluation licence.
 expiry = "(Get-CimInstance SoftwareLicensingProduct | Where-Object { $_.PartialProductKey -and $_.Name -like 'Windows*' }).GracePeriodRemaining"
+
+# Keep the original name and cache entry for 26H2, including on hosts with variants.
+[versions.11]
+iso = "win11-26h2-enterprise-eval.iso"
+iso_url = "https://go.microsoft.com/fwlink/?LinkId=2382600&clcid=0x409&culture=en-us&country=us"
+iso_sha256 = "bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38"
+
+[versions."11.25h2"]
+windows_setup_tasks = []
+iso = "win11-25h2-enterprise-eval.iso"
+iso_url = "https://aka.ms/Win11E-ISO-25H2-en-us"
+iso_sha256 = "a61adeab895ef5a4db436e0a7011c92a2ff17bb0357f58b13bbc4062e535e7b9"

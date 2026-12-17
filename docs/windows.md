@@ -1,6 +1,6 @@
 # Windows guests
 
-How the `windows-11` image is installed and provisioned, how desk tells that a Windows guest is
+How the Windows images are installed and provisioned, how desk tells that a Windows guest is
 calm, and how the agent in the logged-in session works. What an agent needs to know to test on
 Windows is in [skill/windows.md](../skill/windows.md); this file holds the choices behind it.
 
@@ -14,8 +14,31 @@ Windows is in [skill/windows.md](../skill/windows.md); this file holds the choic
 
 ## Installation
 
+`windows-11` stays on Windows 11 Enterprise evaluation **26H2** (build 26300).
+Use `desk image add windows-11.25h2` for **25H2** (build 26200). The dot is part of
+the version: a dash would make `25h2` an addon of `windows-11`.
+
+Both use [one block](../images/distros/windows/block.toml). The answer file, first boot,
+agent, provisioning, idle and licence checks are shared. Each release has its own install,
+warm state and 90-day licence. `desk maintain` reinstalls just the release due for renewal.
 The ISO, the virtio-win ISO and the Win32-OpenSSH MSI are downloaded into `cache/` when missing
-and checked against the SHA-256 pinned in its `block.toml`.
+and checked against the SHA-256 values pinned in the block.
+The releases share cached copies of virtio-win and OpenSSH. Each download is checked
+in a private directory before it becomes visible to another build.
+
+For another release add a `[versions."11.<release>"]` table with a distinct `iso` cache
+name, Microsoft's release-specific `iso_url` and `iso_sha256`. Keep `[versions.11]` for
+26H2. If the tasks under `\Microsoft\Windows\Setup\` differ, override `windows_setup_tasks`
+in that table. 25H2 has no `PITRTask`, so its list is empty. A missing task that *is*
+listed still fails provisioning. The warm fingerprint uses the script as sent to the
+guest: for 26H2 that is the same script as before the block had versions.
+
+Before listing the new release, build it, warm it, run `desk selftest IMAGE --reboot`
+and check the installed build in a run (the desktop watermark can show an older build):
+
+```sh
+desk -r RUN exec -- 'Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion" | Select-Object DisplayVersion,CurrentBuild,UBR,EditionID'
+```
 
 | Part | Choice | Note |
 |---|---|---|
@@ -100,7 +123,7 @@ signatures about a minute after a restore.
   whole drive.
 - It opts in to early feature updates and enables the taskbar position and size features
   (59213768, 61090762) with ViVeTool v0.3.4 (GPL-3.0, downloaded and checked against a pinned
-  SHA-256), so `desk win taskbar --edge/--size` work on every build.
+  SHA-256). A feature flag cannot add a feature the build does not ship.
 - `desk/winsettings.py` writes theme, taskbar, transparency and text size where the Settings app
   writes them, applies contrast themes by opening their theme file in the session and the
   wallpaper with `SystemParametersInfo` there (from SSH it changes nothing), and reads every
@@ -154,7 +177,7 @@ the run's QEMU process (the vCPUs and the device emulation done for the guest), 
 ## The in-session agent
 
 UI Automation and programs on the desktop, which SSH sessions cannot see, go through an agent in
-the logged-in session (`images/distros/windows-11/agent/agent.ps1`, its port forwarded like SSH).
+the logged-in session (`images/distros/windows/agent/agent.ps1`, its port forwarded like SSH).
 
 The agent removes `PSExecutionPolicyPreference` from its environment after loading its own
 scripts. It runs with `-ExecutionPolicy Bypass`, which every program it starts would inherit, and
