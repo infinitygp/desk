@@ -10,7 +10,7 @@ from dataclasses import fields, replace
 from datetime import datetime
 from pathlib import Path
 
-from . import a11y, browser, config, display, evidence, guest, images, macos, record, runs
+from . import a11y, addons, browser, config, display, evidence, guest, images, macos, record, runs
 from .config import BASE, WARM, DeskError, list_images, load_image, version
 
 
@@ -65,7 +65,8 @@ def cmd_image(args) -> None:
         _image_blocks()
         return
     if args.image_cmd == "add":
-        names = config.add_image(args.distro, args.desktop, args.addon or [], _image_settings(args))
+        with addons.definitions_lock():
+            names = config.add_image(args.distro, args.desktop, args.addon or [], _image_settings(args))
         for n in names[:-1]:
             print(f"added {n}, whose install {names[-1]} runs on")
         if load_image(names[-1]).family == "macos":
@@ -79,7 +80,8 @@ def cmd_image(args) -> None:
         settings = _image_settings(args)
         if not settings:
             raise DeskError("desk image set takes --memory, --cpus or --disk")
-        config.set_image(args.name, settings)
+        with addons.definitions_lock():
+            config.set_image(args.name, settings)
         print(f"{args.name}: {', '.join(f'{k} = {v}' for k, v in settings.items())} "
               "(desk maintain makes the builds it needs)")
         return
@@ -95,7 +97,8 @@ def cmd_image(args) -> None:
         variant = config.base_of(args.name) is not None
         derived = config.derived_from(args.name) is not None
         users = [n for n in list_images() if config.derived_from(n) == args.name]
-        config.remove_image(args.name)
+        with addons.definitions_lock():
+            config.remove_image(args.name)
         # NAME and NAME.VERSION: NAME* is also the builds of the images whose names begin with it.
         roots = (WARM,) if variant else (BASE,) if derived else (BASE, WARM)
         builds = ", ".join(f"{d / args.name}, {d / args.name}.*" for d in roots)
@@ -113,7 +116,9 @@ def cmd_image(args) -> None:
         return
     images.refuse_derived(spec, args.image_cmd)
     # Builds are versioned (images.promote), so runs of the current build may go on meanwhile.
-    with runs.image_lock(spec.name):
+    with runs.image_lock(spec.name), addons.building(spec):
+        if load_image(spec.name) != spec:
+            raise config.Busy(f"{spec.name} changed while waiting for its lock; try again")
         if args.image_cmd == "build":
             images.build(spec, force=args.force)
         elif args.image_cmd == "warm":
@@ -1423,6 +1428,20 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("-r", "--run", help="run id (default: $DESK_RUN or the only active run)")
     ap.add_argument("--version", action="version", version=f"desk {version()}")
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("addon", help="manage local addon blocks")
+    actions = p.add_subparsers(dest="addon_cmd", required=True)
+    install = actions.add_parser("install", help="check and copy a local directory without running it")
+    install.add_argument("path", type=Path)
+    install.add_argument("--replace", dest="expected", metavar="SHA256", help="replace only this version")
+    remove = actions.add_parser("remove", help="remove an unused local addon")
+    remove.add_argument("name")
+    remove.add_argument("--if-sha256", dest="expected", metavar="SHA256", help="remove only this version")
+    for action in (install, remove):
+        action.add_argument("--allow-manual", action="store_true", help="with its digest, allow a hand-written block")
+    for action in (install, remove, actions.add_parser("list", help="local addons and their digests")):
+        action.add_argument("--json", action="store_true", help="print a JSON result, including on refusal")
+    p.set_defaults(func=addons.command)
 
     p = sub.add_parser("image", help="golden images")
     isub = p.add_subparsers(dest="image_cmd", required=True)

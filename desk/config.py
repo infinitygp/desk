@@ -467,7 +467,10 @@ def _block(kind: str, name: str) -> tuple[Path, dict]:
     d = found.get(name)
     if d is None:
         raise DeskError(refused.get(name) or _no_block(kind, name, found))
-    data = _settings_of(d, name)
+    return d, _resolve_files(d, _settings_of(d, name))
+
+
+def _resolve_files(d: Path, data: dict) -> dict:
 
     def resolve(rel: str) -> str:
         p = Path(os.path.normpath(d / rel))
@@ -481,7 +484,7 @@ def _block(kind: str, name: str) -> tuple[Path, dict]:
     for key in LIST_KEYS:
         if key in data:
             data[key] = [resolve(x) for x in ([data[key]] if isinstance(data[key], str) else data[key])]
-    return d, data
+    return data
 
 
 def image_name(distro: str, desktop: str | None, addons: list[str]) -> str:
@@ -503,7 +506,8 @@ def parse_name(name: str) -> tuple[str, str | None, list[str]] | None:
     return None
 
 
-def _layers(distro: str, desktop: str | None, addons: list[str]) -> tuple[Path, list[dict], list[dict]]:
+def _layers(distro: str, desktop: str | None, addons: list[str],
+            staged: Path | None = None) -> tuple[Path, list[dict], list[dict]]:
     """The distro's directory, its and the desktop's settings, the addons'; refuses what does not go
     together."""
     d_dir, d = _block("distros", distro)
@@ -520,7 +524,10 @@ def _layers(distro: str, desktop: str | None, addons: list[str]) -> tuple[Path, 
         raise DeskError(f"an addon named twice: {', '.join(addons)}")
     extra = []
     for a in addons:
-        data = _block("addons", a)[1]
+        if staged and staged.name == a:
+            data = _resolve_files(staged, _settings_of(staged, a))
+        else:
+            data = _block("addons", a)[1]
         allowed = data.pop("distros", None)
         # The block's own name stands for every version of a distro (fedora for fedora-44).
         if allowed is not None and distro not in allowed and d_dir.name not in allowed:
@@ -533,7 +540,11 @@ def variant_of(distro: str, desktop: str | None, addons: list[str]) -> str | Non
     """The image whose install an image with these blocks shares: the one without its addons, when
     these only add to the warm state."""
     _, _, extra = _layers(distro, desktop, addons)
-    if not addons or any(k in INSTALL_KEYS for layer in extra for k in layer):
+    return _variant(distro, desktop, extra)
+
+
+def _variant(distro: str, desktop: str | None, extra: list[dict]) -> str | None:
+    if not extra or any(k in INSTALL_KEYS for layer in extra for k in layer):
         return None
     return image_name(distro, desktop, [])
 
@@ -636,14 +647,14 @@ def _load_derived(name: str, data: dict) -> ImageSpec:
     return replace(spec, name=name, base=None, derived_from=chain[1], base_version=None, warm_version=None)
 
 
-def load_image(name: str) -> ImageSpec:
+def load_image(name: str, *, staged: Path | None = None) -> ImageSpec:
     f = _image_file(name)
     if f.is_file() and "derived_from" in (derived := _toml(f)):
         return _load_derived(name, derived)
     data = read_image(name)
     distro, desktop, addons = data.pop("distro"), data.pop("desktop"), data.pop("addons")
-    d_dir, layers, extra = _layers(distro, desktop, addons)
-    base = variant_of(distro, desktop, addons)
+    d_dir, layers, extra = _layers(distro, desktop, addons, staged)
+    base = _variant(distro, desktop, extra)
     if base:
         own = sorted(k for k in data if k in INSTALL_KEYS)
         if own:

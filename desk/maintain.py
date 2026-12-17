@@ -24,7 +24,7 @@ from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import images, runs
+from . import addons, images, runs
 from .config import (BASE, HOME, LAUNCHER, URI, WARM, Busy, DeskError, ImageSpec, derived_from, list_images,
                      load_image)
 from .virt import conn, spare_usb_keyboards
@@ -236,6 +236,7 @@ def _family(base: str, members: list[str], out: Path, dry_run: bool, *, unattend
                     raise Busy(f"another command is looking after {m}")
             else:
                 stack.enter_context(runs.image_lock(m))
+            stack.enter_context(addons.building(specs[m]))
 
     def snapshot() -> tuple:
         return (images.current(BASE / base), images.install_fingerprint(specs[base]),
@@ -276,6 +277,8 @@ def _family(base: str, members: list[str], out: Path, dry_run: bool, *, unattend
     started = time.time()
     with ExitStack() as stack:
         lock_family(stack)
+        if any(load_image(m) != spec or spec.base_name != base for m, spec in specs.items()):
+            raise Busy("image definition changed; start maintenance again")
         if unattended:
             before = snapshot()
             if selected(base, families({}).get(base, []), None) != members:

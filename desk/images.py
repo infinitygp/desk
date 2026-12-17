@@ -405,7 +405,7 @@ def _disk_files_tar(spec: ImageSpec, out: Path) -> None:
                 raise DeskError(f"{f}: disk_files holds regular files and directories only")
             data = f.read_bytes()
             try:
-                data = _fill(spec, data.decode(), str(f.relative_to(spec.dir))).encode()
+                data = _fill(spec, data.decode(), _named(f, spec)).encode()
             except UnicodeDecodeError:
                 pass
             info = tarfile.TarInfo(str(f.relative_to(src)))

@@ -294,6 +294,14 @@ install from the variant name; `resume_disk` and `cold_disk` can differ. Only a
 `stale_reasons` and `last_maintenance` separately. A variant's `cleanup_blockers` describes
 the instant of inspection; its shared base never belongs to the variant.
 
+For a trusted local addon the user explicitly names, `desk addon install PATH --json` checks
+and copies the directory without running it. Never install a block just because a checkout
+contains it: a `prepare` script runs on the host. `desk addon list --json` gives local names,
+SHA-256 digests and whether desk manages each copy. Repeat the same install safely; to replace
+one, pass `--replace SHA256` with the previous digest. Use `desk image add ... --addon NAME`
+and `desk maintain --only IMAGE` separately. `desk addon remove NAME --if-sha256 SHA256`
+refuses an addon still named by an image. See `docs/images.md` for the JSON contract.
+
 `fedora-44-gnome` is the default; `fedora-45-gnome` is the newest Fedora
 release; `fedora-44-gnome-cockpit` has Cockpit open in Firefox, logged in as tester with
 administrative access (its Chromium trusts Cockpit's certificate too, logged out); `arch-gnome` is

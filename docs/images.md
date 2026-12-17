@@ -9,6 +9,7 @@ and changing them.
 - [Commands](#commands)
 - [Image inventory as JSON](#image-inventory-as-json)
 - [Definitions](#definitions)
+- [Local addon commands](#local-addon-commands)
 - [Provisioning](#provisioning)
 - [OpenWrt](#openwrt)
 - [Derived images](#derived-images)
@@ -234,6 +235,74 @@ limits:
   begins another's) fails only the images that use it, and `desk image blocks` says why.
 - A block moved from one to the other keeps its builds: fingerprints name files within their
   root, as they do for a checkout and a release of the same commit.
+
+## Local addon commands
+
+`desk addon install PATH` checks and copies a trusted local directory into the host's
+`addons/`. The directory's name (lower-case ASCII letters and digits) is the addon name.
+Include `block.toml` and all its files, with relative paths inside the directory: no `..`,
+absolute paths, symlinks or special files. Keep the source still during the copy. Neither
+install nor list runs any scripts. Review what you install: `prepare` runs **on the host**
+when the image is prepared, and install and provisioning scripts run as root in the guest.
+
+For example, with `sample/block.toml` containing `distros = ["openwrt"]` and
+`provision = "setup.sh"` on separate lines, and `sample/setup.sh` containing
+`echo ready > /etc/sample`, in a fresh configuration:
+
+```python
+import json
+import subprocess
+
+def addon(*args, expected=0):
+    p = subprocess.run(["desk", "addon", *args, "--json"], capture_output=True, timeout=90)
+    if p.returncode != expected or not p.stdout:
+        raise RuntimeError(p.stderr.decode())
+    result = json.loads(p.stdout)
+    assert result["schema"] == 1 and result["ok"] == (expected == 0)
+    return result
+
+first = addon("install", "./sample")
+assert first["action"] == "installed"
+assert addon("install", "./sample")["action"] == "unchanged"
+assert first["addon"] in addon("list")["addons"]
+assert addon("remove", "cockpit", expected=2)["reason"] == "builtin"
+```
+
+The source can now go away. `desk image add openwrt-25.12 --addon sample` defines the
+variant; `desk maintain --only openwrt-25.12-sample` builds and tests it, and
+`desk up openwrt-25.12-sample` starts it. After taking the run down, remove the definition
+with `desk image rm openwrt-25.12-sample` before `desk addon remove sample`. The base image
+and all builds stay. Installing a new definition alone does not refresh existing builds.
+
+### JSON contract (schema 1)
+
+Append `--json` to each command for one object on stdout. Exit 0 means `ok: true`:
+
+- `desk addon list` returns `addons`, the local blocks in name order. Each has `name`,
+  `sha256` (lower-case hex) and `managed` (boolean). Use `desk image blocks` for shipped blocks too.
+- `desk addon install PATH [--replace SHA256]` returns `addon` and `action`: `installed`,
+  `unchanged` or `replaced`. Different content requires `--replace` with the current digest.
+  When supplied it must match even for identical content or if the block went away.
+- `desk addon remove NAME [--if-sha256 SHA256]` returns `action: "removed"` and the old `addon`.
+  Pass the digest to avoid removing a concurrent update.
+
+The digest covers relative names, directories, file permission bits and file contents,
+including files not referenced by the block. It is not a build fingerprint. A hand-written
+or locally edited block has `managed: false`. To replace or remove it, supply both its digest
+and `--allow-manual`. This affects the **whole directory**. Desk marks the directory with
+the `user.desk.addon` extended attribute; losing the mark makes it manual again.
+Desk serializes changes to definitions and refuses to change a block during a build
+that uses it. Do not edit the installed directory by hand during these commands.
+On Linux the copy is staged outside `addons/` and published by a single `renameat2`;
+the configuration filesystem must support user attributes and atomic directory exchange.
+
+Exit 2 on refusal: `ok: false`, `message` for a person and `reason` for programs:
+`invalid_name`, `invalid_block`, `missing_file`, `unsafe_path`, `builtin`, `manual`,
+`conflict` (occupied name), `stale` (digest mismatch), `not_found`, `in_use` (with `images`,
+the names of dependent definitions), `invalid_image` (cannot check definitions or the new
+block would break one), `busy` (retry after the build or other change) or `io`.
+Diagnostics go to stderr. Argument errors and startup failures can exit 2 without JSON;
+interruption exits 130. When no reply arrives, check `desk addon list --json` before retrying.
 
 ## Provisioning
 
