@@ -438,14 +438,19 @@ def _with_version(value, version: str):
     return value.replace("{version}", version) if isinstance(value, str) else value
 
 
-def _settings_of(d: Path, name: str) -> dict:
+def _settings_of(d: Path, name: str, *, names_only: bool = False) -> dict:
     """A block's settings as its block.toml has them; for a version of a distro (fedora-44 of the
     block fedora), the version's over the block's, {version} in their strings filled in."""
     data = _toml(d / "block.toml")
+    if not names_only:
+        check_resources(d / "block.toml", data)
     if name == d.name:
         return data
     version = name[len(d.name) + 1:]
-    data.update(data.pop("versions")[version])
+    overrides = data.pop("versions")[version]
+    if not names_only:
+        check_resources(f"{d / 'block.toml'} [versions.{version}]", overrides)
+    data.update(overrides)
     return {k: _with_version(v, version) for k, v in data.items()}
 
 
@@ -468,6 +473,15 @@ def _block(kind: str, name: str) -> tuple[Path, dict]:
     if d is None:
         raise DeskError(refused.get(name) or _no_block(kind, name, found))
     return d, _resolve_files(d, _settings_of(d, name))
+
+
+def check_resources(source: Path | str, data: dict) -> None:
+    """Only an omitted size inherits from an earlier layer."""
+    for key in ("vcpus", "memory_mib"):
+        if key in data and (type(data[key]) is not int or data[key] <= 0):
+            raise DeskError(
+                f"{source}: {key} must be a positive integer; omit it to inherit"
+            )
 
 
 def _resolve_files(d: Path, data: dict) -> dict:
@@ -500,7 +514,7 @@ def parse_name(name: str) -> tuple[str, str | None, list[str]] | None:
         if name.startswith(f"{distro}-"):
             rest = name[len(distro) + 1:].split("-")
             # A distro that comes with its desktop or has none is followed by addons only.
-            if "desktops" not in _settings_of(distros[distro], distro):
+            if "desktops" not in _settings_of(distros[distro], distro, names_only=True):
                 return distro, None, rest
             return distro, rest[0], rest[1:]
     return None
@@ -584,12 +598,14 @@ def derived_from(name: str) -> str | None:
     return source if isinstance(source, str) else None
 
 
-def read_image(name: str) -> dict:
+def read_image(name: str, *, settings: dict | None = None) -> dict:
     """What an image's file says: its blocks and the settings it overrides."""
     f = _image_file(name)
     if not f.is_file():
         raise DeskError(_unknown(name))
     data = _toml(f)
+    if settings:
+        data.update(settings)
     if not isinstance(data.get("distro"), str):
         raise DeskError(f"{f}: no distro")
     data.setdefault("desktop", None)
@@ -609,6 +625,7 @@ def read_image(name: str) -> dict:
         if key not in ("distro", "desktop", "addons") and key in hints and not _fits(value, hints[key]):
             shown = json.dumps(value, ensure_ascii=False, default=str)
             raise DeskError(f"{f}: {key} = {shown} is not {_type_name(hints[key])}")
+    check_resources(f, data)
     return data
 
 
@@ -741,6 +758,7 @@ def add_image(distro: str, desktop: str | None, addons: list[str], settings: dic
         raise DeskError(f"{name} is defined already ({_image_file(name)}); "
                         + (f"it is derived from {source}, and desk image rm {name} removes it" if source else
                            f"desk image set {name} changes it"))
+    check_resources(name, settings)
     written = []
     base = variant_of(distro, desktop, addons)
     if base and not _image_file(base).exists():
@@ -761,9 +779,9 @@ def set_image(name: str, settings: dict) -> None:
     if source:
         raise DeskError(f"{name} is derived from {source} and has its settings; change them there, or for one run "
                         "with desk up --memory and --cpus")
-    data = read_image(name)
+    data = read_image(name, settings=settings)
     before = _image_file(name).read_bytes()
-    write_image(name, {**data, **settings})
+    write_image(name, data)
     try:
         load_image(name)
     except DeskError:

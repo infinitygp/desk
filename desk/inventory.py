@@ -149,6 +149,7 @@ def _checks(status: dict, base: Path | None, warm: Path | None, usable: bool) ->
 
 
 def _describe(spec: ImageSpec, status: dict) -> dict:
+    config.check_resources(spec.name, vars(spec))
     data, blocks = _definition(spec)
     install = images.install_fingerprint(spec)
     provision = images.warm_fingerprint(spec)
@@ -199,8 +200,8 @@ def _describe(spec: ImageSpec, status: dict) -> dict:
         "derived_from": spec.derived_from,
         "blocks": blocks,
         "definition_id": hashlib.sha256(json.dumps(identity).encode()).hexdigest(),
-        "vcpus": _number(spec.vcpus),
-        "memory_mib": _number(spec.memory_mib),
+        "vcpus": spec.vcpus,
+        "memory_mib": spec.memory_mib,
         "base_build": base_build,
         "warm_build": warm_build,
         "resume_disk": warm_build["disk"] if warm_build and usable and saved else None,

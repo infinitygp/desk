@@ -84,7 +84,7 @@ For readable images:
   image itself except for a variant. `derived_from` names the source of a saved copy's
   settings, otherwise null. Its disk is independent. `blocks` lists the effective layers
   in order, each with `kind` (`distro`, `desktop`, `addon`), `name` and `origin` (`shipped`
-  or `host`). `vcpus` and `memory_mib` (MiB) are the configured sizes.
+  or `host`). `vcpus` and `memory_mib` (MiB) are positive integers.
 - `definition_id` is an opaque change token for the definition, including the install and
   warm fingerprints (so changing a provisioning file counts), block identities and renewal
   settings. Compare it for equality, not as a build ID.
@@ -232,7 +232,10 @@ What some of them mean in full, and what a change of one costs:
   from `config.toml`, else `us` ([Host requirements](../README.md#host-requirements)).
 - Provisioning applies `layout` and `timezone`, so a change is a new warm state; a run keeps the
   ones its guest was provisioned with in `run.json`.
-- `memory_mib` and `vcpus`: the warm-up and every run set them on the installed domain, so a
+- `memory_mib` and `vcpus`: use positive integers in each block and image file. To inherit a
+  size, omit the key. Even a later override cannot mask a bad value. `desk addon install`
+  refuses such a block before publishing it (`invalid_block`), including on replacement.
+  The warm-up and every run set the sizes on the installed domain, so a
   change is a new warm state, not a new install. `desk up --memory/--cpus` gives one run other
   sizes, booting cold when they differ from the warm state's.
 - `install`: the distro's scripts run first (Arch's system around any desktop), then the

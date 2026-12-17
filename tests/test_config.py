@@ -152,6 +152,34 @@ class Definitions(HostFiles):
         config.remove_image("fedora-44-gnome-yy")
         self.assertEqual(list_images(), [])
 
+    def test_bad_sizes_are_refused_before_defining_even_the_base(self):
+        self.images()
+        addon = self.addon("xx", "")
+        for key, value in (
+            ("vcpus", 0),
+            ("memory_mib", -1),
+            ("vcpus", 1.5),
+            ("memory_mib", False),
+        ):
+            with self.subTest(key=key, value=value):
+                with self.assertRaisesRegex(DeskError, key):
+                    config.add_image("windows-11", None, ["xx"], {key: value})
+                self.assertEqual(list_images(), [])
+        for value in ("0", "1.5", "true", '"2"'):
+            (addon / "block.toml").write_text(f"vcpus = {value}\n")
+            with self.assertRaisesRegex(DeskError, "block.toml: vcpus"):
+                config.add_image("windows-11", None, ["xx"], {"vcpus": 2})
+            self.assertEqual(list_images(), [])
+
+    def test_set_can_repair_a_bad_size(self):
+        images = self.images()
+        path = images / "windows-11.toml"
+        path.write_text('distro = "windows-11"\nvcpus = 0\n')
+        with self.assertRaisesRegex(DeskError, "vcpus"):
+            config.set_image("windows-11", {"memory_mib": 1024})
+        config.set_image("windows-11", {"vcpus": 2})
+        self.assertEqual(load_image("windows-11").vcpus, 2)
+
     def test_an_images_file_names_blocks_and_sets_sizes(self):
         images = self.images()
         (images / "fedora-44-gnome.toml").write_text('distro = "fedora-44"\ndesktop = "gnome"\nprovision = ["x.sh"]\n')
@@ -406,6 +434,18 @@ class VersionedDistros(HostFiles):
         self.assertEqual(config.add_image("plan9-4", "kde", [], {}), ["plan9-4-kde"])
         self.assertEqual(config.read_image("plan9-4-kde")["distro"], "plan9-4")
         self.assertEqual((load_image("plan9-4-kde").dir, load_image("plan9-4-kde").distro), (d, "plan9-4"))
+
+    def test_sizes_are_checked_in_the_common_and_selected_settings(self):
+        manifest = self.plan9() / "block.toml"
+        manifest.write_text(self.PLAN9 + "vcpus = 0\n")
+        self.assertEqual(config._block("distros", "plan9-4")[1]["vcpus"], 1)
+        with self.assertRaisesRegex(DeskError, "vcpus"):
+            config._block("distros", "plan9-4.1")
+        manifest.write_text(
+            self.PLAN9.replace("vcpus = 1", "vcpus = 0") + "vcpus = 2\n"
+        )
+        with self.assertRaisesRegex(DeskError, "vcpus"):
+            config._block("distros", "plan9-4.1")
 
     def test_the_shipped_fedora_has_its_versions(self):
         f44, f45 = load_image("fedora-44-gnome"), load_image("fedora-45-gnome")

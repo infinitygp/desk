@@ -314,6 +314,10 @@ one, pass `--replace SHA256` with the previous digest. Use `desk image add ... -
 and `desk maintain --only IMAGE` separately. `desk addon remove NAME --if-sha256 SHA256`
 refuses an addon still named by an image. See `docs/images.md` for the JSON contract.
 
+Use positive integers for `vcpus` and `memory_mib` or omit either key to inherit it.
+For a `broken` entry in `desk image list --json`, run `desk image show NAME` without
+`--json` to locate the bad setting. Repair the definition before removing builds.
+
 `fedora-44-gnome` is the default; `fedora-45-gnome` is the newest Fedora
 release; `fedora-44-gnome-cockpit` has Cockpit open in Firefox, logged in as tester with
 administrative access (its Chromium trusts Cockpit's certificate too, logged out); `arch-gnome` is

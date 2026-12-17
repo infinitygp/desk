@@ -137,6 +137,7 @@ def _validate(block: Path) -> None:
         raise Refused("missing_file", "the addon needs a block.toml file")
     try:
         data = config._toml(manifest)
+        config.check_resources("block.toml", data)
     except (DeskError, ValueError) as e:
         raise Refused("invalid_block", str(e)) from None
     hints = typing.get_type_hints(config.ImageSpec)
@@ -180,7 +181,7 @@ def _record(block: Path) -> dict:
     return {"name": block.name, "sha256": digest, "managed": managed}
 
 
-def _users(name: str, staged: Path | None) -> list[str]:
+def _users(name: str, staged: Path | None, *, existing: bool) -> list[str]:
     users = []
     for image in config.list_images():
         data = config._toml(config._image_file(image))
@@ -194,10 +195,14 @@ def _users(name: str, staged: Path | None) -> list[str]:
             if name in _file_blocks(spec):
                 users.append(image)
         elif not data.get("derived_from"):
-            # A broken, unrelated image has no working file references to preserve.
             try:
                 spec = config.load_image(image)
             except DeskError:
+                # Even an unnamed addon can supply files to a hand-written block.
+                if existing:
+                    raise DeskError(
+                        f"cannot check file references; fix {image} before changing {name}"
+                    ) from None
                 continue
             if name in _file_blocks(spec):
                 users.append(image)
@@ -234,7 +239,7 @@ def _change(target: Path, stage: Path, digest: str | None, expected: str | None,
     with ExitStack() as stack:
         if old:
             stack.enter_context(_lock(target, fcntl.LOCK_EX))
-        users = _users(name, stage if digest else None)
+        users = _users(name, stage if digest else None, existing=old is not None)
         if users:
             raise Refused(
                 "in_use", f"{name} is used by {', '.join(users)}; remove those definitions first", images=users

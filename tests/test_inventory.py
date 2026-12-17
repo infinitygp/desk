@@ -307,6 +307,32 @@ class Removal(ImageFixture):
         self.assertEqual(result.get("reason"), refusal)
         return result
 
+    def test_bad_sizes_isolate_one_variant_and_block_cleanup(self):
+        token = self.rm()["plan_id"]
+        _, other = config.add_image("fedora-44", "gnome", ["cockpit"], {})
+        definition = config._image_file(other)
+        original = definition.read_bytes()
+        for setting in (b"vcpus = 0\n", b"memory_mib = -1\n"):
+            definition.write_bytes(original + setting)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                cli.main(["image", "list", "--json"])
+            rows = {r["name"]: r for r in json.loads(out.getvalue())["images"]}
+            self.assertEqual(rows[other]["state"], "broken")
+            self.assertEqual(rows[other]["error"], "invalid_image")
+            self.assertNotIn("vcpus", rows[other])
+            self.assertEqual(rows[self.name]["vcpus"], self.spec.vcpus)
+            self.assertIn("dependencies_unknown", rows[self.name]["cleanup_blockers"])
+            with (
+                contextlib.redirect_stderr(io.StringIO()) as err,
+                self.assertRaises(SystemExit) as exit,
+            ):
+                cli.main(["image", "show", other])
+            self.assertEqual(exit.exception.code, 2)
+            self.assertIn(setting.split()[0].decode(), err.getvalue())
+            self.rm(token, refusal="dependencies_unknown")
+            self.assertEqual(definition.read_bytes(), original + setting)
+            self.assertTrue(config._image_file(self.name).exists())
+
     def test_only_the_selected_variant_including_old_builds(self):
         base = self.build()
         old = self.build(True)

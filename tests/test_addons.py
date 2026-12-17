@@ -96,6 +96,41 @@ class LocalAddons(unittest.TestCase):
         self.call("remove", "../sample", reason="invalid_name")
         self.assertEqual(self.call("list")["addons"], [old])
 
+    def test_invalid_sizes_never_reach_the_installed_block(self):
+        manifest = self.source / "block.toml"
+        invalid = [
+            ("vcpus", "0"),
+            ("memory_mib", "-1"),
+            ("vcpus", "2.0"),
+            ("memory_mib", "true"),
+        ]
+        for key, value in invalid:
+            manifest.write_text(f"{key} = {value}\n")
+            error = self.call("install", self.source, reason="invalid_block")
+            self.assertIn(key, error["message"])
+            self.assertFalse(self.target.exists())
+
+        manifest.write_text("vcpus = 2\n")
+        old = self.install()
+        base, image = config.add_image("windows-11", None, ["sample"], {})
+        spec = config.load_image(image)
+        self.assertEqual(
+            (spec.vcpus, spec.memory_mib), (2, config.load_image(base).memory_mib)
+        )
+        before = images.warm_fingerprint(spec)
+        for key, value in invalid:
+            manifest.write_text(f"{key} = {value}\n")
+            error = self.call(
+                "install",
+                self.source,
+                "--replace",
+                old["sha256"],
+                reason="invalid_block",
+            )
+            self.assertIn(key, error["message"])
+            self.assertEqual(self.call("list")["addons"], [old])
+            self.assertEqual(images.warm_fingerprint(config.load_image(image)), before)
+
     def test_manual_and_locally_modified_copies_need_consent(self):
         shutil.copytree(self.source, self.target)
         (manual,) = self.call("list")["addons"]
@@ -109,7 +144,7 @@ class LocalAddons(unittest.TestCase):
         self.call("remove", "sample", reason="manual")
 
     def test_a_manual_block_can_use_a_neighbouring_script(self):
-        self.install()
+        old = self.install()
         neighbour = self.target.parent / "other"
         neighbour.mkdir()
         (neighbour / "block.toml").write_text('provision = "../sample/setup.sh"')
@@ -117,6 +152,16 @@ class LocalAddons(unittest.TestCase):
         self.assertEqual(self.call("remove", "sample", reason="in_use")["images"], [image])
         with addons.building(config.load_image(image)):
             self.call("remove", "sample", reason="busy")
+        (neighbour / "block.toml").write_text(
+            'provision = "../sample/setup.sh"\nvcpus = 0\n'
+        )
+        self.call("remove", "sample", reason="invalid_image")
+        (self.source / "block.toml").write_text("")
+        (self.source / "setup.sh").unlink()
+        self.call(
+            "install", self.source, "--replace", old["sha256"], reason="invalid_image"
+        )
+        self.assertTrue((self.target / "setup.sh").is_file())
 
     def test_disk_files_can_come_from_outside_the_distro(self):
         (self.source / "block.toml").write_text('disk_files = "data"')
