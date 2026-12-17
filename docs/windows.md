@@ -54,6 +54,18 @@ PS/2 at the CD prompt.
   later, in the middle of typing.
 - A warm state saved with it restores as it is, and `desk maintain` makes it again.
 
+The PS/2 queue also holds only 16 bytes. An uppercase Polish letter takes eight
+(right Alt, Shift and the letter, down and up). With the guest CPUs paused for a
+second after character 24, QEMU accepted every `input-send-event`, but Notepad
+received only characters 25 and 26 on resume. The next key typed afterwards
+appeared immediately after character 26. Waiting for the screen to settle cannot
+recover those lost keys.
+
+The Windows selftest therefore reads the whole prefix in Notepad through UI
+Automation before sending the next character. A late read costs part of the same
+ten-second retry budget for the line. It never retypes a character. This check is
+specific to the selftest, where the editor and its expected contents are known.
+
 ## Background work
 
 Provisioning turns off what Windows itself does in the background, each seen keeping an idle

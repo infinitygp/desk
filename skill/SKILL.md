@@ -666,8 +666,11 @@ retrying with `--from`, include the `type` too. An unrelated check never counts.
 - The image is a clean Workstation install: anything the product needs beyond its declared
   dependencies is missing there, exactly as on a user's machine. Report that rather than
   silently installing it; install it afterwards only to continue the test.
-- `desk selftest <image>` checks the image and the harness end to end. `desk maintain` renews
-  images with a warm state and installed macOS images, skipping derived images. Run it by hand or
+- `desk selftest <image>` checks the image and the harness end to end. On Windows it checks
+  Notepad after each character. A mismatch stops typing and reports how many characters
+  were sent, how many the editor holds and what it shows.
+- `desk maintain` renews images with a warm state and installed macOS images, skipping
+  derived images. Run it by hand or
   from the optional weekly timer (`desk doctor` says whether it is on). If `--only` has room
   for the base but refuses a variant for lack of memory, the current build stays available;
   retry when the host has room for the variant and the reserve. Only the timer retries

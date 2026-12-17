@@ -320,9 +320,8 @@ def chord(dom, codes: list[str], hold_ms: int = 40, gap_ms: int = 40) -> None:
     it. Windows' USB keyboard did, taking one scancode per poll; runs type through PS/2
     (virt.spare_usb_keyboards).
 
-    input-send-event is applied before the command returns, unlike send-key, which only
-    queues timed events; so once this returns the guest has every key and the next action
-    (a click moving focus, say) cannot overtake the typing.
+    input-send-event is applied by QEMU before the command returns, unlike send-key,
+    which only queues timed events. It does not confirm that the guest took the keys.
     """
     try:
         qmp(dom, "input-send-event", events=[_key_event(c, True) for c in codes])

@@ -122,6 +122,35 @@ def _node(run, role: str) -> dict:
     return hits[0]
 
 
+def _type_in_editor(run, role: str, text: str, layout: str, *, windows: bool) -> str:
+    dom = run.dom()
+    # QMP accepts keys even when the PS/2 queue is full. On Windows let Notepad
+    # acknowledge each character before sending more, never replay a slow one.
+    sent = ""
+    remaining = 10.0
+    for chunk in text if windows else [text]:
+        display.type_text(dom, chunk, layout=layout)
+        sent += chunk
+        if sent == text:
+            display.wait_stable(dom)
+        start = time.monotonic()
+        first = value = _node(run, role)["value"]
+        while value != sent and time.monotonic() < start + remaining:
+            time.sleep(1)
+            value = _node(run, role)["value"]
+        if first != sent:
+            late = time.monotonic() - start
+            remaining -= late
+            _check(
+                value == sent,
+                f"sent {len(sent)} characters, editor holds {len(value)}: {value!r}"
+                + (f", {first!r} {late:.0f} s before" if first != value else ""),
+            )
+            if sent == text:
+                return f"{len(text)} characters, the last {late:.0f} s after the screen settled"
+    return f"{len(text)} characters"
+
+
 def _calm(run, spec: ImageSpec) -> str:
     """The guest stays calm for `spec.calm_seconds` after its start, measured from the host; when
     it does not, the guest names the processes that worked."""
@@ -252,18 +281,7 @@ def run_selftest(image: str, reboot: bool = False, keep: bool = False, spec: Ima
             _wait_focused(run, sc["editor"], sc["editor_window"])
         else:
             _launch(run, sc["editor"], sc["editor_window"])
-        display.type_text(run.dom(), text, layout=layout)
-        display.wait_stable(run.dom())
-        # An editor busy for a moment (Windows right after a restore) can answer UI Automation before
-        # it takes the keys waiting for it: what it holds within 10 s counts, and the step says so.
-        settled = time.monotonic()
-        first = value = _node(run, sc["editor_role"])["value"]
-        while value != text and time.monotonic() < settled + 10:
-            time.sleep(1)
-            value = _node(run, sc["editor_role"])["value"]
-        late = time.monotonic() - settled
-        _check(value == text, f"editor holds {value!r}" + (f", {first!r} {late:.0f} s before" if first != value else ""))
-        return f"{len(text)} characters" + (f", the last {late:.0f} s after the screen settled" if first != text else "")
+        return _type_in_editor(run, sc["editor_role"], text, layout, windows=spec.family == "windows")
 
     def do_reboot():
         took, inhibitors = guest.reboot(run.ssh_port, spec)
