@@ -41,11 +41,12 @@ How it works:
 A host that only uses desk needs no checkout. `desk.pyz` runs on the system's `python3` with
 the distribution's libvirt bindings (see [Host requirements](#host-requirements)).
 
-**First install, including the move from v0.2.0:** get the desk release public key from the
-owner over a channel you trust, independently of the download. Save just that one OpenSSH
-public key line as `~/.ssh/desk-release.pub`. Confirm its fingerprint with the owner using
-`ssh-keygen -lf ~/.ssh/desk-release.pub`. A key shipped alongside the download cannot vouch for
-it. The old `v0.2.0` updater can fetch the new file but cannot check this first signature.
+**First install, including the move from v0.2.0:** save the single `ssh-ed25519 …` key from
+[desk/release_signers](desk/release_signers) without the `desk-release ` prefix as
+`~/.ssh/desk-release.pub`. Run `ssh-keygen -lf ~/.ssh/desk-release.pub` and confirm the fingerprint
+`SHA256:U6PgNxSwePnHlVZvTfecE1poZcE04XptV0ucGN7D04A` with the owner over a trusted channel
+independent of the download. The old `v0.2.0` updater can fetch the new file but cannot check
+this first signature.
 
 Verify the two downloads together before installing or running anything. This replaces
 `~/.local/bin/desk` only if verification succeeds:

@@ -96,6 +96,16 @@ class Release(unittest.TestCase):
         self.assertTrue(provision.external_attr >> 16 & 0o111)  # a script keeps its mode
         self.assertTrue(self.pyz.read_bytes().startswith(b"#!/usr/bin/python3\n"))
 
+    def test_the_packed_release_key_matches_the_first_install_fingerprint(self):
+        with zipfile.ZipFile(self.pyz) as z:
+            lines = z.read("desk/release_signers").decode().splitlines()
+        [signer] = [line for line in lines if line and not line.startswith("#")]
+        identity, key = signer.split(" ", 1)
+        self.assertEqual(identity, "desk-release")
+        fingerprint = subprocess.run(["ssh-keygen", "-l", "-E", "sha256", "-f", "-"], input=key + "\n",
+                                     capture_output=True, text=True, timeout=10, check=True).stdout.split()[1]
+        self.assertIn(fingerprint, (ROOT / "README.md").read_text())
+
     def test_the_build_id_covers_the_entry_point(self):
         import importlib.util
 
