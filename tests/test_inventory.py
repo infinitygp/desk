@@ -3,6 +3,7 @@ import fcntl
 import io
 import json
 import os
+import shutil
 import tempfile
 import time
 import unittest
@@ -74,6 +75,61 @@ class ImageFixture(unittest.TestCase):
 
 
 class Inventory(ImageFixture):
+    def test_variant_token_in_both_cli_views_and_across_builds(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["image", "list", "--json"])
+        listing = json.loads(out.getvalue())
+        self.assertEqual(listing["schema"], 1)
+        rows = {r["name"]: r for r in listing["images"]}
+        self.assertNotIn("variant_definition_id", rows[self.base])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["image", "show", self.name, "--json"])
+        self.assertEqual(
+            json.loads(out.getvalue()), {"schema": 1, "image": rows[self.name]}
+        )
+        token = rows[self.name]["variant_definition_id"]
+        for version in ("20261001-100000", "20261002-100000"):
+            self.build(version=version)
+            self.build(True, version)
+            self.assertEqual(self.show()["variant_definition_id"], token)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cli.main(["addon", "list", "--json"])
+        addons = json.loads(out.getvalue())["addons"]
+        self.assertFalse(next(a for a in addons if a["name"] == "extra")["managed"])
+
+    def test_explicit_and_inherited_memory_are_distinct(self):
+        before = self.show()
+        memory = before["memory_mib"] + 1024
+        config.set_image(self.base, {"memory_mib": memory})
+        inherited = self.show()
+        self.assertNotEqual(before["definition_id"], inherited["definition_id"])
+        self.assertEqual(
+            before["variant_definition_id"], inherited["variant_definition_id"]
+        )
+        config.set_image(self.name, {"memory_mib": memory})
+        pinned = self.show()
+        self.assertEqual(pinned["definition_id"], inherited["definition_id"])
+        self.assertNotEqual(
+            pinned["variant_definition_id"], inherited["variant_definition_id"]
+        )
+        config.set_image(self.name, {"memory_mib": memory + 1024})
+        self.assertNotEqual(
+            pinned["variant_definition_id"], self.show()["variant_definition_id"]
+        )
+
+    def test_block_origin_and_mismatched_assignment(self):
+        before = self.show()
+        shipped = config.HOME / "shipped"
+        shutil.copytree(self.script.parent, shipped / "addons" / "extra")
+        with mock.patch.object(config, "BLOCK_ROOTS", (config.IMAGES_DIR, shipped)):
+            after = self.show()
+            self.assertEqual(after["blocks"][-1]["origin"], "shipped")
+            self.assertNotEqual(
+                before["variant_definition_id"], after["variant_definition_id"]
+            )
+        config.write_image(self.name, {"distro": self.base, "addons": ["other"]})
+        self.assertEqual(inventory.inventory(self.name)["error"], "invalid_image")
+
     def test_variant_and_saved_copy(self):
         self.assertEqual(self.show()["state"], "defined")
         base = self.build()
@@ -115,6 +171,7 @@ class Inventory(ImageFixture):
         maintain.STATUS.write_text(json.dumps({self.name: status}))
         row = self.show()
         self.assertNotEqual(row["definition_id"], old["definition_id"])
+        self.assertEqual(row["variant_definition_id"], old["variant_definition_id"])
         self.assertEqual(row["stale_reasons"], ["warm_changed"])
         self.assertEqual(row["last_maintenance"]["result"], "failed")
         self.assertTrue(row["last_selftest"]["current"])
@@ -290,6 +347,24 @@ class Removal(ImageFixture):
         with self.assertRaisesRegex(config.DeskError, "not defined"):
             runs._up(self.spec, "queued", True, queued=0, source="manual")
         self.assertFalse((config.RUNS / "queued").exists())
+
+    def test_inherited_provision_change_invalidates_only_effective_identity_and_plan(
+        self,
+    ):
+        shipped = config.HOME / "shipped"
+        distro = shipped / "distros" / self.base
+        shutil.copytree(self.spec.dir, distro)
+        with mock.patch.object(config, "BLOCK_ROOTS", (shipped, config.CONFIG_DIR)):
+            before = self.show()
+            plan = self.rm()
+            (distro / "provision.ps1").write_text("Write-Output changed")
+            after = self.show()
+            self.assertEqual(
+                before["variant_definition_id"], after["variant_definition_id"]
+            )
+            self.assertNotEqual(before["definition_id"], after["definition_id"])
+            self.rm(plan["plan_id"], refusal="stale")
+            self.assertTrue(config._image_file(self.name).exists())
 
     def test_new_build_old_build_or_manual_edit_invalidates_confirmation(self):
         self.build()

@@ -295,6 +295,11 @@ install from the variant name; `resume_disk` and `cold_disk` can differ. Only a
 `stale_reasons` and `last_maintenance` separately. A variant's `cleanup_blockers` describes
 the instant of inspection; its shared base never belongs to the variant.
 
+Compare `variant_definition_id` for the variant's own block choices, origins, base and
+overrides. An inherited script change leaves it alone but changes `definition_id`, the
+effective definition used for removal. A missing token is unknown. Check the addon's
+digest and managed status separately; a matching variant does not prove ownership.
+
 `desk image rm NAME` removes just the definition. When asked to remove a variant **and its
 builds**, first run `desk image rm NAME --with-builds --json` (preview only). Check `ok`, the
 definition and build IDs and `paths`, including older warm builds. Repeat with `--confirm

@@ -88,6 +88,16 @@ For readable images:
 - `definition_id` is an opaque change token for the definition, including the install and
   warm fingerprints (so changing a provisioning file counts), block identities and renewal
   settings. Compare it for equality, not as a build ID.
+- `variant_definition_id` (variants only) identifies the variant name, its shared base,
+  the ordered block names, kinds and origins, and the settings explicitly set in the
+  variant's own file. Even pinning the RAM to its inherited value counts. Comments, key
+  order, inherited settings, block contents and build switches do not. For example, after
+  a distro provisioning script changes, this token stays the same but `definition_id`
+  changes. Use the latter and the build IDs to decide whether an earlier check still applies.
+  Compare the variant token with one you recorded when defining the variant. It does not
+  prove ownership. Check `managed` and `sha256` separately with `desk addon list --json`;
+  a `host` block can be manual. Older schema 1 replies may omit the token: treat that
+  as unknown, not a match.
 - `state` describes what is present: `defined` only, `base` installed or `warm` with saved
   memory. `base_build` and `warm_build` are the current links' targets, null when absent.
   Each gives `id` (versioned directory name within that kind), `created`, `disk` (absolute

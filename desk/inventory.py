@@ -14,7 +14,8 @@ from . import config, images, maintain, virt
 from .config import ImageSpec
 
 
-def _blocks(spec: ImageSpec) -> list[dict]:
+def _definition(spec: ImageSpec) -> tuple[dict, list[dict]]:
+    """The source image's own settings before layering, and its blocks in order."""
     name = spec.name
     if (
         spec.derived_from != config.derived_from(name)
@@ -37,7 +38,7 @@ def _blocks(spec: ImageSpec) -> list[dict]:
     if data["desktop"]:
         blocks.append(("desktops", data["desktop"]))
     blocks.extend(("addons", a) for a in data["addons"])
-    return [
+    return data, [
         {
             "kind": kind[:-1],
             "name": block,
@@ -148,7 +149,7 @@ def _checks(status: dict, base: Path | None, warm: Path | None, usable: bool) ->
 
 
 def _describe(spec: ImageSpec, status: dict) -> dict:
-    blocks = _blocks(spec)
+    data, blocks = _definition(spec)
     install = images.install_fingerprint(spec)
     provision = images.warm_fingerprint(spec)
     identity = [
@@ -190,7 +191,7 @@ def _describe(spec: ImageSpec, status: dict) -> dict:
     cold = base_build["disk"] if base_build else None
     if usable and warm and (warm / images.PROVISIONED).is_file():
         cold = str(warm / images.PROVISIONED)
-    return {
+    row = {
         "name": spec.name,
         "kind": "derived" if spec.derived_from else "variant" if spec.base else "base",
         "state": "warm" if saved else "base" if base else "defined",
@@ -208,6 +209,13 @@ def _describe(spec: ImageSpec, status: dict) -> dict:
         "stale_reasons": reasons,
         **_checks(status, base, warm, usable and saved),
     }
+    if spec.base:
+        # An explicit override counts even when it equals the inherited value.
+        local = [spec.name, spec.base, blocks, data]
+        row["variant_definition_id"] = hashlib.sha256(
+            json.dumps(local, sort_keys=True).encode()
+        ).hexdigest()
+    return row
 
 
 def _references() -> tuple[set[str], set[Path]]:
