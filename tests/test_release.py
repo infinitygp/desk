@@ -83,10 +83,13 @@ class Release(unittest.TestCase):
 
     def test_runs_unpacked_with_the_files_modes(self):
         home = self.home()
-        r = self.desk(self.pyz, "--version", home=home)
+        with zipfile.ZipFile(self.pyz) as z:
+            commit = json.loads(z.read("BUILD.json"))["commit"]
+        expected = f"desk v9.9.9-test (release {commit}, {self.pyz})"
+        # Give argparse room for the whole line, even with hyphens in the path.
+        r = self.desk(self.pyz, "--version", home=home, COLUMNS=str(len(expected) + 10))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("desk v9.9.9-test (release ", r.stdout)
-        self.assertIn(str(self.pyz), r.stdout)
+        self.assertEqual(r.stdout, expected + "\n")
         [unpacked] = (home / ".cache" / "desk").iterdir()
         self.assertTrue(os.access(unpacked / "images/desktops/gnome/provision.sh", os.X_OK))
 
