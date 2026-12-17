@@ -79,10 +79,10 @@ def qemu_img_overlay(backing: Path, overlay: Path) -> None:
     )
 
 
-def backing_files(disk: Path) -> list[Path]:
+def backing_files(disk: Path, *, timeout: float | None = None) -> list[Path]:
     """`disk` and every image below it; [] when it cannot be read (e.g. half deleted)."""
     r = subprocess.run(["qemu-img", "info", "-U", "--backing-chain", "--output=json", str(disk)],
-                       capture_output=True)
+                       capture_output=True, timeout=timeout)
     if r.returncode != 0:
         return []
     return [Path(i["filename"]).resolve() for i in json.loads(r.stdout)]

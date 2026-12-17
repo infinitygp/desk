@@ -1,0 +1,225 @@
+import contextlib
+import fcntl
+import io
+import json
+import os
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from desk import cli, config, images, inventory, maintain, selftest
+
+
+class Inventory(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name)
+        self.enterContext(
+            mock.patch.multiple(
+                config,
+                HOME=home,
+                RUNS=home / "runs",
+                BASE=home / "base",
+                WARM=home / "warm",
+                IMAGES=home / "images",
+            )
+        )
+        self.enterContext(mock.patch.object(maintain, "STATUS", home / "status.json"))
+        self.conn = self.enterContext(mock.patch("desk.virt.conn")).return_value
+        self.conn.listAllDomains.return_value = []
+        self.base = "windows-11"
+        self.name = self.base + "-extra"
+        addon = config.CONFIG_DIR / "addons" / "extra"
+        addon.mkdir(parents=True, exist_ok=True)
+        self.script = addon / "provision.sh"
+        self.script.write_text("echo script-secret")
+        (addon / "block.toml").write_text(
+            'provision = "provision.sh"\nready = "command-secret"\n'
+        )
+        self.addCleanup((addon / "block.toml").unlink)
+        self.addCleanup(self.script.unlink)
+        config.add_image(self.base, None, ["extra"], {})
+        self.spec = config.load_image(self.name)
+
+    def build(self, warm=False, version="20261001-100000"):
+        link = self.spec.warm_dir if warm else self.spec.base_dir
+        target = link.with_name(f"{link.name}.{version}")
+        target.mkdir(parents=True)
+        meta = {"image": link.name, "created": time.time()}
+        (target / "VARS.qcow2").touch()
+        if warm:
+            meta.update(
+                base=str(self.spec.base_dir.resolve()),
+                timezone=self.spec.timezone,
+                layout=self.spec.layout,
+                fingerprint=images.warm_fingerprint(self.spec),
+            )
+            (target / "memory.save").write_bytes(b"memory")
+            (target / images.PROVISIONED).write_bytes(b"provisioned")
+        else:
+            meta.update(fingerprint=images.install_fingerprint(self.spec))
+            (target / "domain.xml").write_text("<domain/>")
+        (target / "disk.qcow2").write_bytes(b"disk")
+        (target / "meta.json").write_text(json.dumps(meta))
+        images.promote(link, target)
+        return target
+
+    def show(self):
+        return inventory.inventory(self.name)["image"]
+
+    def test_variant_and_saved_copy(self):
+        self.assertEqual(self.show()["state"], "defined")
+        base = self.build()
+        self.assertEqual(self.show()["cold_disk"], str(base / "disk.qcow2"))
+        warm = self.build(True)
+        config.write_image("saved", {"derived_from": self.name})
+        rows = {r["name"]: r for r in inventory.inventory()["images"]}
+        self.assertEqual(rows[self.base]["dependents"], [self.name])
+        self.assertEqual(rows["saved"]["kind"], "derived")
+        self.assertEqual(rows["saved"]["derived_from"], self.name)
+        self.assertIsNone(rows["saved"]["base_build"])
+        variant = rows[self.name]
+        self.assertEqual(variant["blocks"][-1]["origin"], "host")
+        self.assertEqual(variant["cleanup_blockers"], ["definition_in_use"])
+        self.conn.listAllDomains.side_effect = config.DeskError("offline")
+        self.assertEqual(
+            self.show()["cleanup_blockers"], ["definition_in_use", "usage_unknown"]
+        )
+        self.assertEqual(variant["base_build"], rows[self.base]["base_build"])
+        self.assertEqual(variant["warm_build"]["base_id"], base.name)
+        self.assertEqual(variant["resume_disk"], str(warm / "disk.qcow2"))
+        self.assertEqual(variant["cold_disk"], str(warm / "provisioned.qcow2"))
+        self.assertEqual(
+            variant["warm_build"]["allocated_bytes"],
+            sum(p.stat().st_blocks * 512 for p in warm.iterdir()),
+        )
+        self.assertIsNone(variant["last_selftest"])
+
+    def test_changed_files_failed_renewal_and_switched_base(self):
+        self.build()
+        warm = self.build(True)
+        old = self.show()
+        self.script.write_text("echo changed")
+        test = dict(t=1, ok=True, passed=7, total=7, warm=str(warm))
+        status = {
+            "selftest": test,
+            "maintain": dict(t=2, ok=False, note="failure-secret"),
+        }
+        maintain.STATUS.write_text(json.dumps({self.name: status}))
+        row = self.show()
+        self.assertNotEqual(row["definition_id"], old["definition_id"])
+        self.assertEqual(row["stale_reasons"], ["warm_changed"])
+        self.assertEqual(row["last_maintenance"]["result"], "failed")
+        self.assertTrue(row["last_selftest"]["current"])
+        self.assertNotIn("secret", json.dumps(row))
+        self.assertEqual(row["warm_build"], old["warm_build"])
+        self.build(version="20261002-100000")
+        row = self.show()
+        self.assertFalse(row["last_selftest"]["current"])
+        self.assertIn("base_changed", row["stale_reasons"])
+        self.assertIsNone(row["resume_disk"])
+        self.assertEqual(row["cold_disk"], row["base_build"]["disk"])
+
+    def test_bad_metadata_never_supplies_a_pass_or_arbitrary_text(self):
+        self.build()
+        warm = self.build(True)
+        path = warm / "meta.json"
+        meta = json.loads(path.read_text())
+        for key in ("base", "image"):
+            path.write_text(json.dumps({**meta, key: "secret"}))
+            self.assertEqual(
+                inventory.inventory(self.name), {"schema": 1, "error": "invalid_image"}
+            )
+        path.write_text(json.dumps(meta))
+        bad = dict(t=1, ok=True, passed=1, total=7, warm=str(warm))
+        maintain.STATUS.write_text(json.dumps({self.name: {"selftest": bad}}))
+        self.assertEqual(inventory.inventory(self.name)["error"], "invalid_image")
+        maintain.STATUS.unlink()
+        (warm / "VARS.qcow2").unlink()
+        self.assertEqual(inventory.inventory(self.name)["error"], "invalid_image")
+
+    def test_selftest_records_the_build_it_started(self):
+        self.build()
+        warm = self.build(True)
+
+        def start(spec, **kwargs):
+            self.build(True, "20261002-100000")
+            self.assertEqual(spec.warm_dir.resolve(), warm)
+            raise config.DeskError("failed to restore")
+
+        with (
+            mock.patch("desk.runs.up", side_effect=start),
+            mock.patch("desk.runs.cold_reason", return_value=None),
+            mock.patch("desk.maintain.record") as record,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertFalse(selftest.run_selftest(self.name))
+        self.assertEqual(record.call_args.kwargs["warm"], str(warm))
+        maintain.STATUS.write_text(
+            json.dumps({self.name: {"selftest": dict(record.call_args.kwargs, t=1)}})
+        )
+        self.assertFalse(self.show()["last_selftest"]["current"])
+
+    def test_cleanup_checks_locks_kept_disks_and_domains(self):
+        self.build()
+        old = self.build(True)
+        self.build(True, "20261002-100000")
+        self.assertEqual(self.show()["cleanup_blockers"], [])
+        lock = config.HOME / f".lock-{self.name}"
+        self.assertFalse(lock.exists())
+        with lock.open("w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            self.assertIn("busy", self.show()["cleanup_blockers"])
+        disk = config.RUNS / "kept" / "disk.qcow2"
+        disk.parent.mkdir(parents=True)
+        disk.touch()
+        with mock.patch("desk.virt.backing_files", return_value=[]) as chain:
+            self.assertIn("usage_unknown", self.show()["cleanup_blockers"])
+            chain.return_value = [disk, old / images.PROVISIONED]
+            self.assertIn("in_use", self.show()["cleanup_blockers"])
+            disk.unlink()
+            dom = mock.Mock()
+            dom.XMLDesc.return_value = f'<domain><source file="{disk}"/></domain>'
+            self.conn.listAllDomains.return_value = [dom]
+            self.assertIn("in_use", self.show()["cleanup_blockers"])
+        self.conn.listAllDomains.side_effect = config.DeskError("offline")
+        self.assertIn("usage_unknown", self.show()["cleanup_blockers"])
+
+    def test_public_cli_isolates_bad_input_without_dumping_values(self):
+        broken = config.CONFIG_DIR / "distros" / "bad"
+        broken.mkdir(parents=True, exist_ok=True)
+        (broken / "block.toml").write_bytes(b"bad-secret\xff")
+        self.addCleanup((broken / "block.toml").unlink)
+        config.write_image("bad", {"distro": "bad"})
+        config.write_image(
+            "arch-gnome",
+            {"distro": "arch", "desktop": "gnome", "memory_mib": "access-secret"},
+        )
+        with (
+            contextlib.redirect_stdout(io.StringIO()) as out,
+            mock.patch.dict(os.environ, TOKEN="env-secret"),
+        ):
+            cli.main(["image", "list", "--json"])
+        self.assertNotIn("secret", out.getvalue())
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["schema"], 1)
+        rows = {row["name"]: row for row in data["images"]}
+        self.assertEqual(rows["bad"]["state"], "broken")
+        self.assertEqual(rows["arch-gnome"]["state"], "broken")
+        self.assertEqual(rows[self.name]["kind"], "variant")
+        for name, why in [
+            ("arch-gnome", "invalid_image"),
+            ("missing", "unknown_image"),
+        ]:
+            with (
+                contextlib.redirect_stdout(io.StringIO()) as out,
+                contextlib.redirect_stderr(io.StringIO()) as err,
+                self.assertRaises(SystemExit) as exit,
+            ):
+                cli.main(["image", "show", name, "--json"])
+            self.assertEqual(exit.exception.code, 2)
+            self.assertEqual(json.loads(out.getvalue())["error"], why)
+            self.assertNotIn("secret", err.getvalue())

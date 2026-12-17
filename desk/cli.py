@@ -29,6 +29,14 @@ def _after_action(run: runs.Run, dom, args) -> None:
 
 
 def cmd_image(args) -> None:
+    if getattr(args, "json", False):
+        from .inventory import inventory
+
+        result = inventory(getattr(args, "name", None))
+        print(json.dumps(result, allow_nan=False))
+        if "error" in result:
+            raise DeskError(f"{result['error']}: {args.name!r} (desk image list)")
+        return
     if args.image_cmd == "shot":
         spec = load_image(args.name)
         from .virt import lookup
@@ -1418,7 +1426,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("image", help="golden images")
     isub = p.add_subparsers(dest="image_cmd", required=True)
-    isub.add_parser("list")
+    listing = isub.add_parser("list")
     isub.add_parser("blocks", help="the distros, desktops and addons images are made of")
     ip = isub.add_parser("add", help="define an image of this host: a distro, its desktop, addons")
     ip.add_argument("distro")
@@ -1432,9 +1440,17 @@ def build_parser() -> argparse.ArgumentParser:
         ip.add_argument("--memory", type=_memory_arg, metavar="SIZE", help="e.g. 8G (a new warm state)")
         ip.add_argument("--cpus", type=_cpus_arg, metavar="N", help="vCPUs (a new warm state)")
         ip.add_argument("--disk", type=_disk_arg, metavar="SIZE", help="e.g. 60G (a new install)")
-    for name, hlp in (("rm", "remove an image's definition (its builds stay)"),
-                      ("show", "the settings an image's blocks add up to")):
-        isub.add_parser(name, help=hlp).add_argument("name")
+    isub.add_parser(
+        "rm", help="remove an image's definition (its builds stay)"
+    ).add_argument("name")
+    show = isub.add_parser("show", help="the settings an image's blocks add up to")
+    show.add_argument("name")
+    for ip in (listing, show):
+        ip.add_argument(
+            "--json",
+            action="store_true",
+            help="versioned image inventory (docs/images.md)",
+        )
     for name, hlp in (("build", "unattended install of the base image"),
                       ("warm", "save a logged-in desktop for instant runs")):
         ip = isub.add_parser(name, help=hlp)

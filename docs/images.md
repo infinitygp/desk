@@ -7,6 +7,7 @@ and changing them.
 
 - [Blocks](#blocks)
 - [Commands](#commands)
+- [Image inventory as JSON](#image-inventory-as-json)
 - [Definitions](#definitions)
 - [Provisioning](#provisioning)
 - [OpenWrt](#openwrt)
@@ -58,6 +59,68 @@ bin/desk image list                                # state, build date, last sel
 bin/desk image rm fedora-44-gnome-cockpit          # the definition; its builds stay until deleted by hand
 bin/desk image save windows-11-xlu RUN             # keep the disk of a prepared run as an image (see Derived images)
 ```
+
+## Image inventory as JSON
+
+`desk image list --json` writes `{"schema": 1, "images": [...]}`. `desk image show NAME --json`
+writes `{"schema": 1, "image": {...}}` with the same fields as one list entry. Check the exit
+code and schema; ignore extra fields within a known schema. Try the standalone reader:
+
+```bash
+desk image list --json | python3 scripts/image_inventory.py
+```
+
+These are observations of the host, without starting a guest or running any block. Each list
+entry has a `name`, `dependents` (direct users of its definition) and `state`. An `orphan` has
+a current build link but no definition; a `broken` entry has `error: "invalid_image"` instead
+of details. `show` fails with exit 2 and a `schema` and `error` on stdout: `unknown_image`,
+`missing_definition` (orphan) or `invalid_image`. Use the text commands locally for diagnostics:
+the JSON omits script bodies, command lines, environment, user settings and free-form errors.
+
+For readable images:
+
+- `kind`: `base`, `variant` or `derived`. `base` is the name that owns the install, the
+  image itself except for a variant. `derived_from` names the source of a saved copy's
+  settings, otherwise null. Its disk is independent. `blocks` lists the effective layers
+  in order, each with `kind` (`distro`, `desktop`, `addon`), `name` and `origin` (`shipped`
+  or `host`). `vcpus` and `memory_mib` (MiB) are the configured sizes.
+- `definition_id` is an opaque change token for the definition, including the install and
+  warm fingerprints (so changing a provisioning file counts), block identities and renewal
+  settings. Compare it for equality, not as a build ID.
+- `state` describes what is present: `defined` only, `base` installed or `warm` with saved
+  memory. `base_build` and `warm_build` are the current links' targets, null when absent.
+  Each gives `id` (versioned directory name within that kind), `created`, `disk` (absolute
+  host path) and `allocated_bytes`. `warm_build.base_id` is the install it was made on;
+  that may differ from today's `base_build.id`. Times here, `expires` (licence end or null)
+  and check times are Unix seconds.
+- `resume_disk` and `cold_disk` are the backing files for a restore and a cold boot respectively,
+  null if unavailable. A usable warm build supplies `disk.qcow2` and `provisioned.qcow2`.
+  Otherwise a cold boot can use the install disk. These paths describe disk selection, not
+  whether the guest can start now or what a run started earlier still uses.
+- `stale_reasons` lists metadata and file checks: `missing_base`, `install_changed`, `base_age`,
+  `licence_due`, `missing_warm`, `base_changed`, `unknown_settings`, `settings_changed`,
+  `warm_changed`, `missing_provisioned`. An empty list is no selftest or inspection of the
+  saved hardware. Derived images are not renewed; macOS and derived images need no warm state.
+- `last_maintenance` and `last_selftest` are null without a recorded result, otherwise
+  `at` and `result` (`passed`, `failed`, or for maintenance `skipped`). A failed renewal
+  can leave the old builds current. The selftest adds `passed` and `total` counts and
+  `current`: only **current and passed** is a pass of these builds. That does not mean
+  the builds match today's definition. Only the latest test is kept.
+
+### Space and variant cleanup
+
+`allocated_bytes` sums the filesystem blocks (`st_blocks` × 512 bytes) of regular files
+under that build, without following symlinks. Count a shared install once by ID. Only
+the warm build is extra for a variant. This excludes older builds, runs and directory
+overhead; hard links, reflinks and snapshots may share space. Neither this number nor the
+virtual disk capacity tells how many bytes deletion would free.
+
+Only a `variant` with `cleanup_blockers: []` is a candidate for removing its definition and
+own warm files. Keep the shared install. Blockers: `definition_in_use` (including a derived
+copy), `dependencies_unknown` (broken image), `busy` (build lock), `in_use` (run or domain,
+including kept disks on older builds), `usage_unknown` (could not check). Treat missing or
+unknown information as a refusal. This inventory holds no reservation: recheck under the
+appropriate locks before deleting files. `image rm` itself removes only the definition.
 
 ## Definitions
 

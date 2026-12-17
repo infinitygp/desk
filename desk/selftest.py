@@ -175,19 +175,25 @@ def run_selftest(image: str, reboot: bool = False, keep: bool = False, spec: Ima
     if spec.family == "macos":
         macos.qemu()
         macos.graphics()
-        # A manual selftest can outlive a switch of the current build. Boot and record the same one.
-        if not spec.base_version and (base := images.current(spec.base_dir)):
-            spec = replace(
-                spec, base_version=base.name.removeprefix(f"{spec.base_name}.")
-            )
+    # A manual selftest can outlive a promotion. Boot and record the same builds.
+    staged = bool(spec.warm_version)
+    if base := images.current(spec.base_dir):
+        spec = replace(spec, base_version=base.name.removeprefix(f"{spec.base_name}."))
+    if warm := images.current(spec.warm_dir):
+        spec = replace(spec, warm_version=warm.name.removeprefix(f"{spec.name}."))
     # A build under test (desk maintain) must restore its warm state; so must any image that has
     # a usable one. Only where none is to be had is a cold boot what the step checks.
     cold_reason = runs.cold_reason(spec)
     usable = (spec.warm_dir / "memory.save").exists() and runs.warm_is_current(spec)
-    if cold_reason and usable and not spec.warm_version:
+    if cold_reason and usable and not staged:
         # Held by another run: a cold boot would pass without the restore having been tried.
-        raise Busy(f"{cold_reason}; the selftest restores it, so it runs once that run is down")
-    expect_cold = bool(cold_reason) and not spec.warm_version
+        raise Busy(
+            f"{cold_reason}; the selftest restores it, so it runs once that run is down"
+        )
+    expect_cold = bool(cold_reason) and not staged
+    build = {"base": str(spec.base_dir.resolve())}
+    if not expect_cold:
+        build["warm"] = str(spec.warm_dir.resolve())
 
     def start():
         nonlocal run
@@ -199,7 +205,7 @@ def run_selftest(image: str, reboot: bool = False, keep: bool = False, spec: Ima
             source="selftest",
         )
         cold = run.domain == f"desk-{run.id}"
-        if cold and usable and not spec.warm_version:
+        if cold and usable and not staged:
             # The only reason left: another run restored it while this one waited for memory.
             raise Busy(f"warm state of {spec.name} was taken by another run while the selftest waited to start")
         _check(expect_cold or not cold, "booted cold instead of restoring" + (f": {cold_reason}" if cold_reason else ""))
@@ -394,11 +400,6 @@ def run_selftest(image: str, reboot: bool = False, keep: bool = False, spec: Ima
     print(f"{len(results) - len(failed)}/{len(results)} passed" + (f"; run kept: {run.id}" if keep and run else ""))
     from .maintain import record
 
-    build = (
-        {"base": str(spec.base_dir.resolve())}
-        if spec.family == "macos"
-        else {"warm": str(spec.warm_dir.resolve())}
-    )
     record(image, "selftest", ok=not failed, passed=len(results) - len(failed), total=len(results),
            reboot=reboot, **build, failed=[f"{n}: {d}" for n, _, d in failed])
     return not failed

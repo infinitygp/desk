@@ -388,7 +388,7 @@ def scan_blocks(kind: str) -> tuple[dict[str, Path], dict[str, str]]:
                 continue
             try:
                 names = [f"{p.name}-{v}" for v in _versions(p)] if kind == "distros" else []
-            except DeskError as e:
+            except (DeskError, OSError, UnicodeError) as e:
                 refused[p.name] = str(e)
                 continue
             names = names or [p.name]

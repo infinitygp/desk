@@ -492,8 +492,8 @@ class SelftestStart(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "memory.save").write_bytes(b"")
-            spec = SimpleNamespace(family="linux", desktop="gnome", base_xml=Path(tmp) / "memory.save", warm_dir=Path(tmp),
-                                   warm_version=None, derived_from=None)
+            spec = SimpleNamespace(family="linux", desktop="gnome", base_xml=Path(tmp) / "memory.save", base_dir=Path(tmp),
+                                   warm_dir=Path(tmp), warm_version=None, derived_from=None)
             held = "warm state of x is in use by another run"
             with mock.patch("desk.selftest.runs.cold_reason", return_value=held), \
                     mock.patch("desk.selftest.runs.warm_is_current", return_value=True), \
@@ -510,8 +510,8 @@ class SelftestStart(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "memory.save").write_bytes(b"")
-            spec = SimpleNamespace(name="x", family="linux", desktop="gnome", base_xml=Path(tmp) / "memory.save", warm_dir=Path(tmp),
-                                   warm_version=None, derived_from=None)
+            spec = SimpleNamespace(name="x", family="linux", desktop="gnome", base_xml=Path(tmp) / "memory.save", base_dir=Path(tmp),
+                                   warm_dir=Path(tmp), warm_version=None, derived_from=None)
             cold = mock.Mock(id="ab12cd", domain="desk-ab12cd")
             with mock.patch("desk.selftest.runs.cold_reason", return_value=None), \
                     mock.patch("desk.selftest.runs.warm_is_current", return_value=True), \

@@ -107,15 +107,25 @@ def base_reasons(spec: ImageSpec) -> list[str]:
         return ["not built"]
     meta_file = cur / "meta.json"
     meta = json.loads(meta_file.read_text()) if meta_file.exists() else {}
-    reasons = []
-    if meta.get("fingerprint") != images.install_fingerprint(spec):
-        reasons.append("install definition changed")
-    age = (time.time() - meta.get("created", (cur / "disk.qcow2").stat().st_mtime)) / 86400
+    created = meta.get("created", (cur / "disk.qcow2").stat().st_mtime)
+    return list(
+        install_changes(
+            spec, meta, images.install_fingerprint(spec), created, days_left(spec)
+        ).values()
+    )
+
+
+def install_changes(
+    spec: ImageSpec, meta: dict, fingerprint: str, created: float, left: float | None
+) -> dict[str, str]:
+    reasons = {}
+    if meta.get("fingerprint") != fingerprint:
+        reasons["install_changed"] = "install definition changed"
+    age = (time.time() - created) / 86400
     if spec.rebuild_days and age >= spec.rebuild_days - SLACK_DAYS:
-        reasons.append(f"base is {age:.0f} days old")
-    left = days_left(spec)
+        reasons["base_age"] = f"base is {age:.0f} days old"
     if spec.expiry and left is not None and left < RENEW_DAYS:
-        reasons.append(f"licence runs out in {left:.0f} days")
+        reasons["licence_due"] = f"licence runs out in {left:.0f} days"
     return reasons
 
 
@@ -126,22 +136,42 @@ def warm_reasons(spec: ImageSpec) -> list[str]:
     if cur is None or not (cur / "memory.save").exists():
         return ["no warm state"]
     meta = runs.warm_meta(spec)
-    reasons = []
-    if meta.get("base") != str(spec.base_dir.resolve()):
-        reasons.append("base build changed")
-    if "timezone" not in meta:
-        reasons.append("made before desk recorded its guest's time zone and layout")
-    elif (meta["timezone"], meta.get("layout")) != (spec.timezone, spec.layout):
-        reasons.append(f"guests get {spec.timezone} and the {spec.layout} layout now")
-    elif meta.get("fingerprint") != images.warm_fingerprint(spec):
-        reasons.append("image definition changed")
-    if not (cur / images.PROVISIONED).exists():
-        reasons.append("no provisioned disk for cold runs")
+    reasons = list(
+        warm_changes(
+            spec, cur, spec.base_dir.resolve(), meta, images.warm_fingerprint(spec)
+        ).values()
+    )
     # Warm-ups leave the install's USB keyboard out now; runs restored from a state saved with it
     # type through that.
-    if spec.base_xml.exists() and spare_usb_keyboards(ET.fromstring(spec.base_xml.read_text())) and \
-            spare_usb_keyboards(ET.fromstring(conn().saveImageGetXMLDesc(str(cur / "memory.save"), 0))):
+    if (
+        spec.base_xml.exists()
+        and spare_usb_keyboards(ET.fromstring(spec.base_xml.read_text()))
+        and spare_usb_keyboards(
+            ET.fromstring(conn().saveImageGetXMLDesc(str(cur / "memory.save"), 0))
+        )
+    ):
         reasons.append("saved with the install's USB keyboard, which loses keys")
+    return reasons
+
+
+def warm_changes(
+    spec: ImageSpec, cur: Path, base: Path | None, meta: dict, fingerprint: str
+) -> dict[str, str]:
+    reasons = {}
+    if not base or meta.get("base") != str(base):
+        reasons["base_changed"] = "base build changed"
+    if "timezone" not in meta:
+        reasons["unknown_settings"] = (
+            "made before desk recorded its guest's time zone and layout"
+        )
+    elif (meta["timezone"], meta.get("layout")) != (spec.timezone, spec.layout):
+        reasons["settings_changed"] = (
+            f"guests get {spec.timezone} and the {spec.layout} layout now"
+        )
+    elif meta.get("fingerprint") != fingerprint:
+        reasons["warm_changed"] = "image definition changed"
+    if not (cur / images.PROVISIONED).exists():
+        reasons["missing_provisioned"] = "no provisioned disk for cold runs"
     return reasons
 
 

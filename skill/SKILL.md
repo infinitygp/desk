@@ -287,6 +287,13 @@ warm state once that is built; without a warm state a run still starts, cold, in
 `desk image blocks` lists what images can be made of, `desk image show NAME` the settings an
 image ends up with.
 
+For programs use `desk image list --json` or `desk image show NAME --json` (schema 1,
+`docs/images.md`, "Image inventory as JSON"). Read `base_build` rather than guessing an
+install from the variant name; `resume_disk` and `cold_disk` can differ. Only a
+`last_selftest` with `current: true` and `result: "passed"` passed these builds. Check
+`stale_reasons` and `last_maintenance` separately. A variant's `cleanup_blockers` describes
+the instant of inspection; its shared base never belongs to the variant.
+
 `fedora-44-gnome` is the default; `fedora-45-gnome` is the newest Fedora
 release; `fedora-44-gnome-cockpit` has Cockpit open in Firefox, logged in as tester with
 administrative access (its Chromium trusts Cockpit's certificate too, logged out); `arch-gnome` is
