@@ -518,6 +518,13 @@ journalctl --user -u desk-maintain  # output of the last runs
 
 ### When the host is short of memory
 
+Before each warm-up, `desk maintain` checks the memory of the image it is about to start.
+A variant can need more than its base, and another VM may have started since the last check.
+Desk subtracts memory promised to booting VMs from available RAM and includes the host reserve
+in the amount needed. With too little left or heavy swapping, `--only NAME` reports the
+refusal (exit 2) and keeps the current build. Retry the command when memory is available.
+`--dry-run` only describes the work.
+
 On a start by `desk-maintain.timer`, desk tries the other families before returning to a
 memory check that refused a start (too little available memory or swapping). It waits at least
 15 minutes between attempts, at most three retries per family. No retry starts more than an

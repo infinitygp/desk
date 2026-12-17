@@ -209,7 +209,7 @@ class _Delay:
 
 
 def _family(base: str, members: list[str], out: Path, dry_run: bool, *, unattended: bool = False,
-            skipped: dict[str, str], passed: set[str]) -> Generator[str | _Delay, None, None]:
+            skipped: dict[str, Busy], passed: set[str]) -> Generator[str | _Delay, None, None]:
     """Yield report lines or pause at a memory check. Resuming continues at that check,
     never replaying an install, warm-up or successful selftest."""
     from .selftest import run_selftest
@@ -270,7 +270,7 @@ def _family(base: str, members: list[str], out: Path, dry_run: bool, *, unattend
                 return
             except runs.MemoryPressure as e:
                 if not unattended:
-                    raise
+                    raise runs.MemoryPressure(e.reason, hint="retry maintenance later") from e
                 yield from pause(remaining, e.reason)
 
     staged = False
@@ -293,8 +293,7 @@ def _family(base: str, members: list[str], out: Path, dry_run: bool, *, unattend
         for i, m in enumerate(members):
             spec = replace(specs[m], base_version=new_base) if new_base else specs[m]
             if (new_base or plan[m]) and spec.family != "macos":
-                if unattended:
-                    yield from admit(spec, members[i:])
+                yield from admit(spec, members[i:])
                 try:
                     staged = True
                     spec = replace(spec, warm_version=images.warm(spec, promote_it=False))
@@ -313,7 +312,7 @@ def _family(base: str, members: list[str], out: Path, dry_run: bool, *, unattend
                         raise
                     # Nothing new of this member to promote: the others' new builds go on without it.
                     busy = e
-                    skipped[m] = str(e)
+                    skipped[m] = e
                     yield f"- {m}: selftest skipped ({e})"
                     break
             if m in skipped:
@@ -366,6 +365,7 @@ def maintain(only: str | None = None, dry_run: bool = False) -> bool:
             out.mkdir()
     report = [f"# desk maintain {time.strftime('%Y-%m-%d %H:%M')}", ""]
     all_ok, checks_ok = True, True
+    pressure: runs.MemoryPressure | None = None
     broken: dict[str, str] = {}
     fams = families(broken)
     if only in broken:
@@ -382,10 +382,10 @@ def maintain(only: str | None = None, dry_run: bool = False) -> bool:
         _log(f"- {name}: {why}")
 
     def look_after(base: str, members: list[str]) -> Generator[float, None, None]:
-        nonlocal all_ok, checks_ok
+        nonlocal all_ok, checks_ok, pressure
         t0 = time.monotonic()
         started = time.time() if unattended else None
-        skipped: dict[str, str] = {}
+        skipped: dict[str, Busy] = {}
         passed: set[str] = set()
         retries = 0
         deadline = 0.0
@@ -424,7 +424,11 @@ def maintain(only: str | None = None, dry_run: bool = False) -> bool:
                         raise Busy(f"{item.reason}; memory retry window closed")
                     say(f"- {', '.join(item.members)}: retry {retries}/{MAX_RETRIES}")
             ok, note = True, "ok"
+            if only:
+                pressure = next((e for e in skipped.values() if isinstance(e, runs.MemoryPressure)), None)
         except DeskError as e:
+            if only and isinstance(e, runs.MemoryPressure):
+                pressure = e
             ok, note = None if isinstance(e, Busy) else False, str(e)
             say(f"- {base}: {e}")
             checks_ok &= not isinstance(e, SelftestFailed)
@@ -440,7 +444,7 @@ def maintain(only: str | None = None, dry_run: bool = False) -> bool:
         report.extend([f"  {result} in {(time.monotonic() - t0) / 60:.0f} min", ""])
         for m in members:
             if m in skipped:
-                remember(m, None, skipped[m])
+                remember(m, None, str(skipped[m]))
             elif m in passed:
                 remember(m, True, "ok")
             else:
@@ -477,6 +481,8 @@ def maintain(only: str | None = None, dry_run: bool = False) -> bool:
     _log(f"report: {out / 'report.md'}")
     for old in sorted(p for p in MAINTAIN.iterdir() if p.is_dir())[:-KEEP_REPORTS]:
         shutil.rmtree(old, ignore_errors=True)
+    if pressure:
+        raise pressure
     return _outcome(all_ok, checks_ok)
 
 

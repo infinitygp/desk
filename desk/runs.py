@@ -460,9 +460,9 @@ def host_state(run: Run) -> str:
 class MemoryPressure(Busy):
     """The host cannot start this guest now; a later memory check may admit it."""
 
-    def __init__(self, reason: str):
+    def __init__(self, reason: str, *, hint: str = "desk down <id>, or --force"):
         self.reason = reason
-        super().__init__(f"{reason} (desk down <id>, or --force)")
+        super().__init__(f"{reason} ({hint})")
 
 
 def check_memory(spec: ImageSpec) -> None:

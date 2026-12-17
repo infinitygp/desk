@@ -664,7 +664,9 @@ retrying with `--from`, include the `type` too. An unrelated check never counts.
   silently installing it; install it afterwards only to continue the test.
 - `desk selftest <image>` checks the image and the harness end to end. `desk maintain` renews
   images with a warm state and installed macOS images, skipping derived images. Run it by hand or
-  from the optional weekly timer (`desk doctor` says whether it is on). Only the timer retries
+  from the optional weekly timer (`desk doctor` says whether it is on). If `--only` has room
+  for the base but refuses a variant for lack of memory, the current build stays available;
+  retry when the host has room for the variant and the reserve. Only the timer retries
   memory skips: up to three times, at least 15 minutes apart, within an hour per family.
   Check `desk image list` and `<home>/maintain/<date>/report.md` for the reason and next attempt
   before starting a manual build. A skipped check is not a pass. After changing a block in

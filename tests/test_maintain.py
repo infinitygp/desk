@@ -285,10 +285,11 @@ class Weekly(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, TRIGGER_UNIT="desk-maintain.timer", SYSTEMD_EXEC_PID=str(os.getpid())))
         self.enterContext(mock.patch.object(maintain, "_log"))
         self.enterContext(mock.patch.object(runs, "prune_versions", return_value=[]))
-        self.enterContext(mock.patch.object(maintain, "warm_reasons", return_value=[]))
+        self.warm_reasons = self.enterContext(mock.patch.object(maintain, "warm_reasons", return_value=[]))
         self.reasons = self.enterContext(mock.patch.object(maintain, "base_reasons", return_value=[]))
         self.build = self.enterContext(mock.patch.object(images, "build", return_value="20261002-000000"))
         self.warm = self.enterContext(mock.patch.object(images, "warm", return_value="20261002-000001"))
+        self.check_memory = runs.check_memory
         self.check = self.enterContext(mock.patch.object(runs, "check_memory"))
         self.test = self.enterContext(mock.patch("desk.selftest.run_selftest", return_value=True))
         self.now = 100.0
@@ -309,6 +310,104 @@ class Weekly(unittest.TestCase):
 
     def status(self, name):
         return maintain.load_status()[name]["maintain"]
+
+    def larger_variant(self):
+        self.install(self.variant)
+        definitions = self.home / "images"
+        definitions.mkdir()
+        for name, mib in ((self.base, 6144), (self.variant, 8192)):
+            file = name + ".toml"
+            (definitions / file).write_text(
+                (config.IMAGES / file).read_text() + f"memory_mib = {mib}\n"
+            )
+        self.enterContext(mock.patch.object(config, "IMAGES", definitions))
+        self.warm_reasons.side_effect = lambda spec: (
+            ["changed"] if spec.name == self.variant else []
+        )
+        self.check.side_effect = self.check_memory
+        self.enterContext(
+            mock.patch.object(runs, "_mem_available_mib", return_value=10240)
+        )
+        self.stall = self.enterContext(
+            mock.patch.object(runs, "_memory_stall_percent", return_value=0)
+        )
+        return self.enterContext(
+            mock.patch.object(runs, "_promised_mib", return_value=2048)
+        )
+
+    def test_only_checks_the_variant_before_warming_and_can_be_retried(self):
+        promised = self.larger_variant()
+        link = config.WARM / self.variant
+        old = images.current(link)
+        (config.WARM / self.base).unlink()
+        with self.assertRaises(runs.MemoryPressure) as refused:
+            maintain.maintain(only=self.variant)
+        self.assertIn(
+            f"{self.variant}: 8192 MiB available, 9216 MiB needed",
+            refused.exception.reason,
+        )
+        self.assertIsNone(self.status(self.variant)["ok"])
+        self.assertNotIn("--force", str(refused.exception))
+        self.assertIn(
+            refused.exception.reason,
+            Path(self.status(self.variant)["report"]).read_text(),
+        )
+        self.assertEqual(images.current(link), old)
+        self.warm.assert_not_called()
+        self.test.assert_not_called()
+        self.clock.sleep.assert_not_called()
+
+        promised.return_value = 0
+        self.assertTrue(maintain.maintain(only=self.variant))
+        self.warm.assert_called_once()
+        self.assertEqual(self.warm.call_args.args[0].memory_mib, 8192)
+        self.assertEqual(self.test.call_args.args[0], self.variant)
+        self.assertEqual(
+            self.test.call_args.kwargs["spec"].warm_version, self.warm.return_value
+        )
+        self.assertEqual(
+            link.resolve().name, f"{self.variant}.{self.warm.return_value}"
+        )
+
+    def test_only_rechecks_pressure_after_the_base_selftest(self):
+        self.larger_variant().return_value = 0
+
+        def passed(*args, **kwargs):
+            self.stall.return_value = runs.THRASH_PERCENT
+            return True
+
+        self.test.side_effect = passed
+        with self.assertRaisesRegex(runs.MemoryPressure, "swapping"):
+            maintain.maintain(only=self.variant)
+        self.warm.assert_not_called()
+        self.test.assert_called_once()
+        self.assertTrue(self.status(self.base)["ok"])
+        self.assertIsNone(self.status(self.variant)["ok"])
+
+    def test_timer_retries_the_variant_warm_up_without_retesting_the_base(self):
+        promised = self.larger_variant()
+
+        def wait(seconds):
+            self.warm.assert_not_called()
+            self.advance(seconds)
+            promised.return_value = 0
+
+        self.clock.sleep.side_effect = wait
+        self.assertTrue(maintain.maintain())
+        self.clock.sleep.assert_called_once_with(maintain.RETRY_INTERVAL)
+        self.warm.assert_called_once()
+        self.assertEqual(
+            [call.args[0] for call in self.test.call_args_list],
+            [self.base, self.variant],
+        )
+
+    def test_dry_run_only_plans_the_variant(self):
+        self.larger_variant()
+        self.assertTrue(maintain.maintain(only=self.variant, dry_run=True))
+        self.check.assert_not_called()
+        self.build.assert_not_called()
+        self.warm.assert_not_called()
+        self.test.assert_not_called()
 
     def test_only_the_delayed_image_returns_and_the_report_exists_during_the_wait(self):
         self.install(self.other)
@@ -395,7 +494,7 @@ class Weekly(unittest.TestCase):
     def test_manual_busy_variant_does_not_discard_an_independent_warm_build(self):
         self.install(self.variant)
         self.test.side_effect = [True, self.short]
-        with mock.patch.object(maintain, "warm_reasons", side_effect=[["changed"], []]), self.assertRaises(DeskError):
+        with mock.patch.object(maintain, "warm_reasons", side_effect=[["changed"], []]), self.assertRaises(runs.MemoryPressure):
             maintain.maintain(only=self.base)
         self.assertEqual((config.WARM / self.base).resolve().name, self.base + ".20261002-000001")
         self.assertTrue(self.status(self.base)["ok"])
