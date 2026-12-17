@@ -3,7 +3,6 @@ import os
 import shutil
 import socket
 import struct
-import tempfile
 import threading
 import time
 import unittest
@@ -13,6 +12,7 @@ from unittest import mock
 
 from desk import cli, runs, view
 from desk.config import DeskError
+from tests import short_dir
 
 PIXEL_FORMAT = bytes([32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0])
 SERVER_INIT = struct.pack(">HH", 800, 600) + PIXEL_FORMAT + struct.pack(">I", 4) + b"QEMU"
@@ -338,13 +338,6 @@ class MonitorSockets(unittest.TestCase):
         with mock.patch("sys.stderr", io.StringIO()) as err:
             self.assertEqual(runs.monitor_sockets("r1"), "")
         self.assertIn("too long for a unix socket path", err.getvalue())
-
-
-def short_dir(test) -> Path:
-    # Unix socket paths are short; the test home under $TMPDIR may not be.
-    d = tempfile.TemporaryDirectory(prefix="dv", dir="/tmp")
-    test.addCleanup(d.cleanup)
-    return Path(d.name)
 
 
 class Process(unittest.TestCase):

@@ -1,22 +1,19 @@
 import os
 import socket
 import struct
-import tempfile
 import threading
 import time
 import unittest
-from pathlib import Path
 
 from desk import hotplug, hubs
 from desk.config import DeskError
+from tests import short_dir
 from tests.usbvfiod_fake import FakeHotplug
 
 
 class Client(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name)
+        self.dir = short_dir(self)
         self.node = self.dir / "node"
         self.node.write_bytes(b"device-node")
 

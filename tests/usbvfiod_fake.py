@@ -32,10 +32,16 @@ class FakeHotplug:
         self._thread.start()
 
     def close(self) -> None:
+        if self._stop.is_set():
+            return
         self._stop.set()
+        self._server.shutdown(socket.SHUT_RDWR)  # close alone leaves the thread in accept()
         self._server.close()
+        self._thread.join(timeout=6)
         for c in self._held:
             c.close()
+        if self._thread.is_alive():
+            raise RuntimeError(f"hotplug server on {self.path} did not stop")
 
     def _read(self, conn, count: int) -> bytes:
         data = b""

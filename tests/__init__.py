@@ -5,6 +5,7 @@ import atexit
 import os
 import shutil
 import tempfile
+from pathlib import Path
 
 _home = tempfile.mkdtemp(prefix="desk-tests-")
 atexit.register(shutil.rmtree, _home, ignore_errors=True)
@@ -24,3 +25,8 @@ for _name, _blocks in {"fedora-44-gnome": 'distro = "fedora-44"\ndesktop = "gnom
                        "openwrt-25.12": 'distro = "openwrt-25.12"\n'}.items():
     with open(os.path.join(_images, f"{_name}.toml"), "w") as _f:
         _f.write(_blocks)
+
+
+def short_dir(test) -> Path:
+    # Unix socket paths are short; the test home under $TMPDIR may not be.
+    return Path(test.enterContext(tempfile.TemporaryDirectory(prefix="desk-sock-", dir="/tmp")))

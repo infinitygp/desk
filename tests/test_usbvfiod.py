@@ -11,6 +11,7 @@ from unittest import mock
 
 from desk import cli, doctor, hubs, runs, usb, usbvfiod
 from desk.config import DeskError
+from tests import short_dir
 from tests.usbvfiod_fake import FakeController, FakeHotplug
 
 FAKE_SERVER = textwrap.dedent("""\
@@ -40,11 +41,12 @@ DECK = {"id": "0fd9:008f", "bus": 5, "dev": 12, "name": "Stream Deck XL", "node"
 class InRuns(unittest.TestCase):
     """A run in a directory of its own, and the pieces desk keeps for it."""
 
+    def runs_dir(self):
+        return self.tmp / "runs"
+
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
-        for target, value in (("desk.runs.RUNS", self.tmp / "runs"), ("desk.runs.HOME", self.tmp)):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for target, value in (("desk.runs.RUNS", self.runs_dir()), ("desk.runs.HOME", self.tmp)):
             patch = mock.patch(target, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -138,6 +140,10 @@ class Binary(unittest.TestCase):
 
 
 class Process(InRuns):
+    def runs_dir(self):
+        # The child binds both sockets inside the run directory.
+        return short_dir(self) / "runs"
+
     def tearDown(self):
         usbvfiod.stop(runs.load("r1"))
 
@@ -412,7 +418,7 @@ class WithController(InRuns):
         self.node.write_bytes(b"device-node")
         self.deck = {**DECK, "node": str(self.node)}
         self.controller = FakeController()
-        self.server = FakeHotplug(self.tmp, lambda *a: self.controller.handler(*a))
+        self.server = FakeHotplug(short_dir(self), lambda *a: self.controller.handler(*a))
         self.addCleanup(self.server.close)
         with self.run.edit() as r:
             r.usbvfiod = {"pid": 4242, "vfio": "/r/vfio.sock", "hotplug": str(self.server.path),
