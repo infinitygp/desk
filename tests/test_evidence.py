@@ -771,6 +771,34 @@ confirms_type = 6
             self.assertIn("exit 2 (expected 0)", self.report())
             self.assertEqual(self.summary["result"], "failed")
 
+    def test_display_distinguishes_a_missing_agent_from_a_refused_setting(self):
+        from desk import winagent
+
+        self.run.image = "windows-11"
+        self.run.displays = 1
+        self.run.disconnected = {}
+        self.run.agent_port = 1234
+        for error, reason in (
+            (winagent.AgentBusy("still busy"), "agent_busy"),
+            (winagent.AgentGone("agent ended"), "agent_gone"),
+            (DeskError("unsupported mode"), None),
+        ):
+            with (
+                self.subTest(error=error),
+                mock.patch("desk.winagent.request", side_effect=error),
+            ):
+                self.events.clear()
+                self.execute(
+                    "[[step]]\ndisplay = {scale = 125}\n", 2, "--image", self.run.image
+                )
+                self.assertIn(str(error), self.report())
+                (saved,) = self.summary["attempts"][0]["steps"]
+                self.assertEqual(
+                    (saved["kind"], saved["outcome"]), ("display", "not_checked")
+                )
+                self.assertEqual(saved["guest_unavailable"], reason is not None)
+                self.assertEqual(saved["reason"], reason)
+
     def test_unfinished_setup_does_not_pass_and_has_no_step_time(self):
         for count in (0, 1):
             with (

@@ -1089,10 +1089,7 @@ def _open(run, spec, steps: Steps, step: dict, capture=None) -> str:
 
 @_action("display", lambda v: isinstance(v, dict), "a table of monitor settings")
 def _display(run, spec, steps: Steps, step: dict, capture=None) -> str:
-    try:
-        return monitors.apply(run, spec, **_display_options(step["display"]))
-    except DeskError as e:
-        raise NotDone(str(e)) from e
+    return monitors.apply(run, spec, **_display_options(step["display"]))
 
 
 @_action("viewport", lambda v: isinstance(v, str) and (v == "reset" or re.fullmatch(r"[1-9]\d*x[1-9]\d*", v)),
@@ -1622,7 +1619,7 @@ def _run_steps(run, spec, data: dict, first: int = 1, observed: dict | None = No
                     unchecked = e
                 elif isinstance(e, (browser.Unchecked, ObserveError, NotDone)):
                     unchecked = e
-                elif isinstance(e, (subprocess.TimeoutExpired, OSError, libvirt.libvirtError)) or action == "shot":
+                elif isinstance(e, (subprocess.TimeoutExpired, OSError, libvirt.libvirtError)) or action in ("shot", "display"):
                     unchecked = NotDone(detail)
             seconds = round(time.monotonic() - t0, 1)
             outcome = "passed" if passed else "not_checked" if unchecked else "failed"
