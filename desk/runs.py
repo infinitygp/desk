@@ -557,14 +557,20 @@ def gc_idle(verbose: bool = True) -> list[str]:
     from . import evidence, observe
 
     candidates = all_runs()
-    protected = {r.id for r in candidates if observe.needs_recovery(r)}
-    evidence.prune_reports(verbose, protected=protected)
+    protected = {}
+    for run in candidates:
+        errors: list[str] = []
+        if observe.needs_recovery(run, errors):
+            protected[run.id] = errors
+    evidence.prune_reports(verbose, protected=set(protected))
     ttl, removed = idle_ttl(), []
     for run in candidates:
         live = run.live_domain() is not None
         if not live and run.id in protected:
             # Leave even a legacy run without an idle clock untouched. A concurrent teardown
             # can put another run into recovery after this scan; finish rechecks under lock.
+            if protected[run.id]:
+                evidence.hold_damaged(run, protected[run.id])
             continue
         if run.in_use() or not run.last_used:
             # A command is still working with it (long exec, interactive ssh), or it predates

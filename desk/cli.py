@@ -470,7 +470,8 @@ def _list_runs(args) -> None:
     listed = []
     for r, dom in runs.listed_runs():
         state = "running" if dom is not None else "stopped"
-        recovery = dom is None and observe.needs_recovery(r)
+        errors: list[str] = []
+        recovery = dom is None and observe.needs_recovery(r, errors)
         ended = bool(r.usbvfiod) and not usbvfiod.alive(r)
         if args.json:
             item = {
@@ -493,7 +494,7 @@ def _list_runs(args) -> None:
             continue
         held = (r.label or "-") + ("" if not r.holder or runs.holder_alive(r) else " (agent gone)")
         print(f"{r.id}\t{r.image}\t{state}{', usbvfiod ended' if ended else ''}\tidle {r.idle() / 60:.0f} min\t"
-              f"{held}\tssh:{r.ssh_port}\t{r.dir}" + (f"\t{evidence.recovery_hint(r)}" if recovery else ""))
+              f"{held}\tssh:{r.ssh_port}\t{r.dir}" + (f"\t{evidence.recovery_hint(r, errors)}" if recovery else ""))
     if args.json:
         print(json.dumps(listed, indent=2))
 
@@ -1030,9 +1031,19 @@ def _observe_options(items: list[str] | None) -> dict:
     return out
 
 
+def _check_session_files(run: runs.Run, s) -> None:
+    try:
+        s.check_artifacts()
+    except DeskError as e:
+        raise DeskError(
+            f"run {run.id}, session {s.id}: {e}; recover files from {run.dir}/observe"
+        ) from None
+
+
 def _print_session(run: runs.Run, s, live: dict | None = None) -> None:
     from . import observe
 
+    _check_session_files(run, s)
     p = observe.PROVIDERS.get(s.provider)
     print(f"session {s.name()}: {s.provider} ({p.title if p else '?'}), {s.state}"
           + (", complete" if s.complete else ", NOT complete" if s.complete is False else ""))
@@ -1125,6 +1136,7 @@ def cmd_observe(args) -> None:
     if args.observe_cmd == "list":
         sessions = observe.listing(run)
         for s in sessions:
+            _check_session_files(run, s)
             print(f"{s.id}\t{s.label or '-'}\t{s.provider}\t{s.state}"
                   + ("\tcomplete" if s.complete else "\tNOT complete" if s.complete is False else "\t-")
                   + f"\t{_since(run, s.started or s.created)}\t{len(s.artifacts)} artifact(s)")

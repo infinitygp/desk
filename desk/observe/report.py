@@ -147,9 +147,14 @@ def section(
     sessions = Store(run).all(errors)
     if metrics and errors:
         metrics.missing["observation_metadata"] += len(errors)
-    if not sessions:
+    if not sessions and not errors:
         return []
     md = ["## Observation", ""]
+    if errors:
+        md.extend(f"- NOT CHECKED: {error}" for error in errors)
+        md.append("")
+    if not sessions:
+        return md
     data = {"schema": 1, "run": run.id, "image": run.image, "created": run.created, "sessions": []}
     for s in sessions:
         if metrics:

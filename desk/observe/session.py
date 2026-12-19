@@ -76,6 +76,27 @@ class Session:
     def name(self) -> str:
         return f"{self.id} ({self.label})" if self.label and self.label != self.id else self.id
 
+    def check_artifacts(self) -> None:
+        if not isinstance(self.artifacts, list):
+            raise DeskError("artifacts must be a list")
+        for i, artifact in enumerate(self.artifacts):
+            if not isinstance(artifact, dict):
+                raise DeskError(f"artifacts[{i}] must be an object")
+            name = artifact.get("name")
+            if (
+                not isinstance(name, str)
+                or not name.strip()
+                or name in (".", "..")
+                or "/" in name
+                or "\0" in name
+            ):
+                raise DeskError(f"artifacts[{i}].name is missing or not a file name")
+            # A file not made or not transferred need not have a host path.
+            if "path" in artifact or artifact.get("transferred"):
+                path = artifact.get("path")
+                if not isinstance(path, str) or not path.strip() or "\0" in path:
+                    raise DeskError(f"artifacts[{i}].path is missing or invalid")
+
 
 class Store:
     """The sessions of one run."""
@@ -128,7 +149,7 @@ class Store:
         tmp.write_text(json.dumps(asdict(s), indent=1, ensure_ascii=False))
         os.replace(tmp, f)
 
-    def load(self, sid: str) -> Session:
+    def load(self, sid: str, *, check_files: bool = False) -> Session:
         f = self._file(sid)
         try:
             data = json.loads(f.read_text())
@@ -137,7 +158,12 @@ class Store:
         except ValueError:
             raise DeskError(f"{f} is damaged") from None
         known = {x.name for x in fields(Session)}
-        return Session(**{k: v for k, v in data.items() if k in known})
+        s = Session(**{k: v for k, v in data.items() if k in known})
+        if check_files:
+            if "artifacts" not in data:
+                raise DeskError("missing artifacts list")
+            s.check_artifacts()
+        return s
 
     def all(self, errors: list[str] | None = None) -> list[Session]:
         """Teardown needs both the readable sessions to collect and any reason to keep the disk."""
@@ -146,12 +172,15 @@ class Store:
         except FileNotFoundError:
             return []
         sessions = []
+        known = set()
         if self.dir / "sessions" in entries:
             for f in (self.dir / "sessions").iterdir():
                 if f.suffix != ".json":
                     continue
+                known.add(f.stem)
                 try:
-                    s = self.load(f.stem)
+                    # Session IDs and tool ownership still matter when the file list is damaged.
+                    s = self.load(f.stem, check_files=errors is not None)
                     if (s.id != f.stem or s.run != self.run.id or s.state not in STATES
                             or not isinstance(s.created, (float, int)) or not isinstance(s.stats, dict)):
                         raise DeskError("invalid session fields")
@@ -160,7 +189,6 @@ class Store:
                     if errors is not None:
                         errors.append(f"cannot read observation {f}: {e}")
         if errors is not None:
-            known = {s.id for s in sessions}
             for path in entries:
                 if re.fullmatch(r"s\d+", path.name) and path.name not in known:
                     errors.append(f"no observation session for {path}")

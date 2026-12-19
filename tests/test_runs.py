@@ -219,6 +219,138 @@ class Gc(unittest.TestCase):
         store.save(session)
         return path
 
+    def test_damaged_trace_does_not_block_idle_cleanup_or_report_retention(self):
+        run = self.run_idle_for("damaged", 3)
+        trace = self.capture(run)
+        store = Store(run)
+        complete = store.load("s1")
+        damaged = store.load("s1")
+        del damaged.artifacts[0]["name"]
+        store.save(damaged)
+        timeline = (run.dir / "log.jsonl").read_bytes()
+        idle = self.run_idle_for("idle", 3)
+        busy = self.run_idle_for("busy", 3)
+        reports = evidence.REPORTS
+        for name in ("damaged", "damaged-123", "expired"):
+            out = reports / name
+            out.mkdir(parents=True)
+            (out / "report.md").write_text("existing report")
+            os.utime(out, (time.time() - 15 * 86400,) * 2)
+
+        self.assertTrue(observe.needs_recovery(run))
+        self.assertFalse(evidence.reported(run))
+        with (
+            busy.exclusive() as held,
+            mock.patch("sys.stderr", new_callable=io.StringIO) as err,
+        ):
+            self.assertTrue(held)
+            removed = runs.gc_idle(verbose=False)
+            self.assertEqual(len(removed), 1)
+            self.assertIn("idle (stopped", removed[0])
+            self.assertFalse(idle.dir.exists())
+            self.assertIn(
+                "desk gc takes the run down", (reports / "idle/report.md").read_text()
+            )
+            self.assertFalse((reports / "expired").exists())
+            for text in (
+                "run damaged",
+                "s1.json",
+                "artifacts[0].name",
+                "recover files from",
+                "desk down damaged --recovered",
+            ):
+                self.assertIn(text, err.getvalue())
+            for _ in range(3):
+                self.assertEqual(runs.gc_idle(verbose=False), [])
+            with ThreadPoolExecutor(2) as pool:
+                checks = [pool.submit(runs.gc_idle, False) for _ in range(2)]
+                self.assertEqual([c.result(timeout=5) for c in checks], [[], []])
+            self.assertEqual(runs.load(busy.id).last_used, busy.last_used)
+            self.assertEqual((run.dir / "log.jsonl").read_bytes(), timeline)
+            self.assertCountEqual(
+                [p.name for p in reports.iterdir()], ["damaged", "damaged-123", "idle"]
+            )
+            saved = shutil.copy2(trace, self.home / "saved.pml")
+            self.assertEqual(
+                sha256(saved.read_bytes()).hexdigest(),
+                complete.artifacts[0]["guest_sha256"],
+            )
+            store.save(complete)
+            self.assertEqual(
+                runs.gc_idle(verbose=False), []
+            )  # repairing the description is not acknowledgement
+            evidence.recovered(runs.load(run.id))
+            self.assertFalse(run.dir.exists())
+            runs.gc_idle(verbose=False)
+            self.assertEqual(list(reports.iterdir()), [reports / "idle"])
+
+    def test_bad_artifacts_are_not_an_empty_capture_without_a_marker(self):
+        run = self.run_idle_for("bad", 3)
+        trace = self.capture(run)
+        store = Store(run)
+        session = store.load("s1")
+        for value, reason in (
+            ({}, "artifacts must be a list"),
+            (None, "artifacts must be a list"),
+            ("", "artifacts must be a list"),
+            ([None], "artifacts[0] must be an object"),
+            ([{"path": str(trace)}], "artifacts[0].name"),
+            ([{"path": str(trace), "name": "../x"}], "artifacts[0].name"),
+            ([{"path": [], "name": trace.name}], "artifacts[0].path"),
+        ):
+            session.artifacts = value
+            store.save(session)
+            with (
+                self.subTest(value=value),
+                mock.patch.object(Path, "touch", side_effect=OSError("quota")),
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err,
+            ):
+                with self.assertRaises(DeskError) as raised:
+                    evidence.finish(run, stopped=True)
+                self.assertEqual(runs.gc_idle(verbose=False), [])
+                for text in ("run bad", "s1.json", reason, "desk down bad --recovered"):
+                    self.assertIn(text, str(raised.exception))
+                    self.assertIn(text, err.getvalue())
+                self.assertFalse((run.dir / ".observation-recovery").exists())
+                self.assertTrue(observe.needs_recovery(runs.load(run.id)))
+                self.assertEqual(trace.read_bytes(), b"complete trace")
+                self.assertFalse(evidence.REPORTS.exists())
+
+    def test_live_teardown_reports_the_good_session_and_names_the_damaged_one(self):
+        run = self.run_idle_for("mixed", 3)
+        trace = self.capture(run)
+        store = Store(run)
+        bad = Session(
+            "s2", "procmon", run.id, run.created, state="stopped", complete=True
+        )
+        bad.artifacts = {}
+        store.save(bad)
+        live = mock.Mock()
+        live.XMLDesc.return_value = str(run.dir / "disk.qcow2")
+        live.destroy.side_effect = lambda: setattr(live.isActive, "return_value", False)
+        with (
+            mock.patch("desk.runs.lookup", return_value=live),
+            mock.patch("desk.evidence.guest_problems", return_value={}),
+            mock.patch("sys.stderr"),
+            self.assertRaisesRegex(
+                DeskError, "s2.json.*artifacts must be a list.*down mixed --recovered"
+            ),
+        ):
+            evidence.finish(run)
+        live.destroy.assert_called_once()
+        out = evidence.REPORTS / run.id
+        self.assertIn("s2.json", (out / "report.md").read_text())
+        self.assertEqual(
+            (out / "observe/s1/capture.pml").read_bytes(), trace.read_bytes()
+        )
+        missing = json.loads((out / "summary.json").read_text())["evidence"]["missing"]
+        self.assertEqual(missing["observation_metadata"], 1)
+        bad.artifacts = []
+        store.save(bad)
+        self.assertFalse(evidence.reported(run))
+        self.assertEqual(runs.gc_idle(verbose=False), [])
+        evidence.recovered(run)
+
     def test_gc_preserves_a_complete_trace_that_could_not_be_reported(self):
         run = self.run_idle_for("old", 3)
         trace = self.capture(run)
@@ -429,7 +561,14 @@ class Gc(unittest.TestCase):
         sessions.mkdir(parents=True)
         damaged = sessions / "s1.json"
         damaged.write_text("{")
-        self.assertEqual(runs.gc_idle(verbose=False), [])
+        with (
+            mock.patch("desk.evidence.os.open", side_effect=OSError("quota")),
+            mock.patch("sys.stderr", new_callable=io.StringIO) as err,
+        ):
+            self.assertEqual(runs.gc_idle(verbose=False), [])
+            self.assertIn("s1.json", err.getvalue())
+            self.assertIn("desk down old --recovered", err.getvalue())
+        self.assertFalse((run.dir / ".observation-recovery").exists())
         damaged.unlink()
         (sessions.parent / "s1").mkdir()
         with run.edit() as old:

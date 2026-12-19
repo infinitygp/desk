@@ -97,13 +97,19 @@ cannot keep a trace, desk names the file and the copy error, stops the VM and ke
 the run for the same recovery procedure. Use the original in `runs/ID/observe/`,
 not a partial copy in the report. `copy-errors.txt` lists failures when writable.
 
+If a session file is damaged, `desk gc` and `desk ls` name the file and the problem
+(for example, `artifacts[0].name` is missing). The run needs recovery even if the
+session says `complete`. Cleanup and report retention continue for other runs.
+
 1. Copy `runs/ID/observe/` outside desk's home, including `sessions/*.json` and each `sN/`
    directory. Check the files against `guest_sha256` where recorded. A partial file may not
    appear in the report. Keep the report and `log.jsonl` for context.
 2. Recover missing guest files from `disk.qcow2` read-only, using `guest_dir` in the session.
    The disk is an overlay: copying it alone does not save its backing images. If you need
    the whole disk, make a standalone copy before releasing the run.
-3. Only after checking the saved material, `desk down ID --recovered` deletes that run's
+3. Keep the original session file with the saved trace. Repairing the file does not
+   clear a recovery marker left by `desk gc` or `desk down`.
+   Only after checking the saved material, `desk down ID --recovered` deletes that run's
    directory, including the disk and snapshots. It requires one named, stopped run awaiting
    recovery, not in use. It neither certifies the capture nor rewrites the report. Reports
    are again subject to the usual 14-day limit.

@@ -881,21 +881,40 @@ def _teardown(run):
         os.close(fd)
 
 
-def recovery_hint(run) -> str:
+def recovery_hint(run, errors: list[str] | None = None) -> str:
+    detail = f": {'; '.join(errors)}" if errors else ""
     return (
-        f"run {run.id}: incomplete observation; recover files from {run.dir}/observe and disk.qcow2, "
+        f"run {run.id}: incomplete observation{detail}; recover files from {run.dir}/observe and disk.qcow2, "
         f"then delete the run with desk down {run.id} --recovered"
     )
 
 
 def _mark_recovery(run) -> None:
     try:
-        (run.dir / ".observation-recovery").touch()
+        (run.dir / ".observation-recovery").touch(exist_ok=False)
+    except FileExistsError:
+        pass
     except OSError as e:
         print(
             f"[desk] warning: cannot mark run {run.id} for recovery: {e}",
             file=sys.stderr,
         )
+
+
+def hold_damaged(run, errors: list[str]) -> None:
+    """Keep a stopped run through repairs to its session files, until acknowledgement."""
+    from . import runs
+
+    print(f"[desk] warning: {recovery_hint(run, errors)}", file=sys.stderr)
+    if (run.dir / ".observation-recovery").exists():
+        return
+    try:
+        with _teardown(run):
+            if runs.load(run.id).created != run.created:
+                return
+            _mark_recovery(run)
+    except (DeskError, OSError, TypeError, ValueError):
+        return  # gone, unreadable or another command is taking it down
 
 
 def interrupted(run) -> None:
@@ -936,10 +955,22 @@ def finish(run, keep: bool = False, diff: bool = False, report: bool = True,
     with _teardown(run):
         if unless and unless():
             return None, []
-        if not running and run.live_domain() is None and observe.needs_recovery(run):
+        damaged: list[str] = []
+        if (
+            not running
+            and run.live_domain() is None
+            and observe.needs_recovery(run, damaged)
+        ):
+            if damaged:
+                _mark_recovery(run)
             if gc:
+                if damaged:
+                    print(
+                        f"[desk] warning: {recovery_hint(run, damaged)}",
+                        file=sys.stderr,
+                    )
                 return None, []
-            raise DeskError(recovery_hint(run))
+            raise DeskError(recovery_hint(run, damaged))
         if gc:
             # Only the winner appends, and its own line cannot make an earlier report stale.
             stopped = not reported(run)
