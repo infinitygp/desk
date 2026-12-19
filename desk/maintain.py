@@ -19,7 +19,7 @@ import time
 import traceback
 import xml.etree.ElementTree as ET
 from collections import deque
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
 from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -72,8 +72,11 @@ def record(image: str, key: str, *, started: float | None = None, **data) -> Non
         os.replace(tmp, STATUS)
 
 
-def days_left(spec: ImageSpec) -> float | None:
-    expires = runs.warm_meta(spec).get("expires")
+def days_left(spec: ImageSpec, *, base: Path | None = None) -> float | None:
+    meta = runs.warm_meta(spec)
+    if base is not None and meta.get("base") != str(base):
+        return None
+    expires = meta.get("expires")
     return None if expires is None else (expires - time.time()) / 86400
 
 
@@ -101,16 +104,29 @@ def check_usable(spec: ImageSpec) -> list[str]:
     return warnings
 
 
-def base_reasons(spec: ImageSpec) -> list[str]:
+def base_reasons(spec: ImageSpec, members: Iterable[ImageSpec]) -> list[str]:
     cur = images.current(BASE / spec.name)
     if cur is None:
         return ["not built"]
     meta_file = cur / "meta.json"
     meta = json.loads(meta_file.read_text()) if meta_file.exists() else {}
     created = meta.get("created", (cur / "disk.qcow2").stat().st_mtime)
+    # The only reading of the installation's licence may be in a variant.
+    readings = []
+    if spec.expiry:
+        for member in members:
+            if not (member.warm_dir / "memory.save").is_file():
+                continue
+            left = days_left(member, base=cur)
+            if left is not None:
+                readings.append(left)
     return list(
         install_changes(
-            spec, meta, images.install_fingerprint(spec), created, days_left(spec)
+            spec,
+            meta,
+            images.install_fingerprint(spec),
+            created,
+            min(readings, default=None),
         ).values()
     )
 
@@ -215,7 +231,7 @@ def _family(base: str, members: list[str], out: Path, dry_run: bool, *, unattend
     from .selftest import run_selftest
 
     def decide() -> tuple[list[str], dict[str, list[str]], list[str]]:
-        reasons = base_reasons(specs[base])
+        reasons = base_reasons(specs[base], (specs[m] for m in members))
         warm = {m: warm_reasons(specs[m]) for m in members}
         lines = [f"- {base}: new install ({', '.join(reasons)})"] if reasons else []
         lines += [f"- {m}: new warm state ({', '.join(warm[m])})" for m in members if warm[m] and not reasons]

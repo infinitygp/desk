@@ -674,8 +674,9 @@ retrying with `--from`, include the `type` too. An unrelated check never counts.
   Notepad after each character. A mismatch stops typing and reports how many characters
   were sent, how many the editor holds and what it shows.
 - `desk maintain` renews images with a warm state and installed macOS images, skipping
-  derived images. Run it by hand or
-  from the optional weekly timer (`desk doctor` says whether it is on). If `--only` has room
+  derived images. A Windows variant can trigger renewal of its shared install even when
+  the base has no warm state. Run maintenance by hand or from the optional weekly timer
+  (`desk doctor` says whether it is on). If `--only` has room
   for the base but refuses a variant for lack of memory, the current build stays available;
   retry when the host has room for the variant and the reserve. Only the timer retries
   memory skips: up to three times, at least 15 minutes apart, within an hour per family.

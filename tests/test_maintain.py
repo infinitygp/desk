@@ -58,21 +58,24 @@ class Due(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def build(self, root: str, age_days: float = 0, **meta) -> Path:
-        number = len(images.versions(self.home / root, self.spec.name)) + 1
-        d = self.home / root / f"{self.spec.name}.202610{number:02d}-030000"
+    def build(self, root: str, age_days: float = 0, *, name=None, **meta) -> Path:
+        name = name or self.spec.name
+        number = len(images.versions(self.home / root, name)) + 1
+        d = self.home / root / f"{name}.202610{number:02d}-030000"
         d.mkdir(parents=True)
         (d / "disk.qcow2").write_bytes(b"")
-        (d / "meta.json").write_text(json.dumps({"created": time.time() - age_days * DAY, **meta}))
-        images.promote(self.home / root / self.spec.name, d)
+        (d / "meta.json").write_text(
+            json.dumps({"created": time.time() - age_days * DAY, **meta})
+        )
+        images.promote(self.home / root / name, d)
         return d
 
     def test_base(self):
-        self.assertEqual(maintain.base_reasons(self.spec), ["not built"])
+        self.assertEqual(maintain.base_reasons(self.spec, [self.spec]), ["not built"])
         self.build("base", fingerprint=images.install_fingerprint(self.spec))
-        self.assertEqual(maintain.base_reasons(self.spec), [])
+        self.assertEqual(maintain.base_reasons(self.spec, [self.spec]), [])
         self.build("base", fingerprint="of another definition")
-        self.assertEqual(maintain.base_reasons(self.spec), ["install definition changed"])
+        self.assertEqual(maintain.base_reasons(self.spec, [self.spec]), ["install definition changed"])
 
     def test_base_by_age(self):
         fedora = load_image("fedora-44-gnome")
@@ -82,13 +85,13 @@ class Due(unittest.TestCase):
         (d / "meta.json").write_text(json.dumps({"created": time.time() - 30 * DAY,
                                                  "fingerprint": images.install_fingerprint(fedora)}))
         images.promote(self.home / "base" / "fedora-44-gnome", d)
-        self.assertEqual(maintain.base_reasons(fedora), ["base is 30 days old"])
+        self.assertEqual(maintain.base_reasons(fedora, [fedora]), ["base is 30 days old"])
 
     def test_licence(self):
-        self.build("base", fingerprint=images.install_fingerprint(self.spec))
-        warm = self.build("warm", expires=time.time() + 5 * DAY)
+        base = self.build("base", fingerprint=images.install_fingerprint(self.spec))
+        warm = self.build("warm", base=str(base), expires=time.time() + 5 * DAY)
         (warm / "memory.save").write_bytes(b"")
-        self.assertEqual(maintain.base_reasons(self.spec), ["licence runs out in 5 days"])
+        self.assertEqual(maintain.base_reasons(self.spec, [self.spec]), ["licence runs out in 5 days"])
         self.assertEqual(maintain.check_usable(self.spec),
                          ["the licence of windows-11 runs out in 5 days (desk maintain reinstalls it)"])
 
@@ -97,15 +100,87 @@ class Due(unittest.TestCase):
         for name, days in (("windows-11", 60), ("windows-11.25h2", 5)):
             config.add_image(name, None, [], {})
             self.spec = load_image(name)
-            self.build("base", fingerprint=images.install_fingerprint(self.spec))
-            self.build("warm", expires=time.time() + days * DAY)
+            base = self.build("base", fingerprint=images.install_fingerprint(self.spec))
+            warm = self.build("warm", base=str(base), expires=time.time() + days * DAY)
+            (warm / "memory.save").touch()
         self.assertEqual(maintain.families(), {"windows-11": ["windows-11"], "windows-11.25h2": ["windows-11.25h2"]})
         newer = load_image("windows-11")
         self.assertTrue(newer.expiry)
         self.assertEqual(self.spec.expiry, newer.expiry)
-        self.assertEqual(maintain.base_reasons(newer), [])
-        self.assertEqual(maintain.base_reasons(self.spec), ["licence runs out in 5 days"])
+        self.assertEqual(maintain.base_reasons(newer, [newer]), [])
+        self.assertEqual(maintain.base_reasons(self.spec, [self.spec]), ["licence runs out in 5 days"])
         self.assertEqual(images.versions(config.BASE, newer.name), [newer.base_dir.resolve()])
+
+    def windows_variant(self, name):
+        self.patch("desk.config.IMAGES", self.home / "images")
+        self.patch("desk.config.BLOCK_ROOTS", (config.IMAGES_DIR, self.home))
+        addon = self.home / "addons" / "sample"
+        addon.mkdir(parents=True, exist_ok=True)
+        (addon / "block.toml").write_text('distros = ["windows"]\n')
+        _, variant = config.add_image(name, None, ["sample"], {})
+        self.spec = load_image(name)
+        return self.build(
+            "base", fingerprint=images.install_fingerprint(self.spec)
+        ), variant
+
+    def saved_state(self, name, base, days):
+        spec = load_image(name)
+        warm = self.build(
+            "warm",
+            name=name,
+            base=str(base),
+            expires=time.time() + days * DAY,
+            timezone=spec.timezone,
+            layout=spec.layout,
+            fingerprint=images.warm_fingerprint(spec),
+        )
+        (warm / "memory.save").touch()
+        (warm / images.PROVISIONED).touch()
+
+    def plan(self, only=None):
+        with (
+            mock.patch.object(maintain, "_log") as log,
+            mock.patch.object(images, "build") as build,
+            mock.patch.object(images, "warm") as warm,
+            mock.patch("desk.selftest.run_selftest") as test,
+        ):
+            self.assertTrue(maintain.maintain(only=only, dry_run=True))
+        build.assert_not_called()
+        warm.assert_not_called()
+        test.assert_not_called()
+        return [call.args[0] for call in log.call_args_list]
+
+    def test_variant_alone_renews_its_windows_release(self):
+        for name in ("windows-11", "windows-11.25h2"):
+            base, variant = self.windows_variant(name)
+            self.saved_state(variant, base, 5)
+            due = f"- {name}: new install (licence runs out in 5 days)"
+            self.assertIn(due, self.plan())
+            self.assertEqual(self.plan(variant), [due])
+
+    def test_earliest_licence_of_this_install_only(self):
+        name = "windows-11"
+        base, variant = self.windows_variant(name)
+        self.saved_state(name, base, 60)
+        self.saved_state(variant, base, 5)
+        self.assertEqual(
+            self.plan(), [f"- {name}: new install (licence runs out in 5 days)"]
+        )
+        config.write_image("copy", {"derived_from": variant})
+        self.build("base", name="copy", expires=time.time() + DAY)
+        self.saved_state(variant, base, 60)
+        self.assertEqual(
+            self.plan(), [f"- {name}, {variant}: up to date, selftest only"]
+        )
+        self.saved_state(name, base, 3)
+        self.assertEqual(
+            self.plan(variant), [f"- {name}: new install (licence runs out in 3 days)"]
+        )
+        new = self.build("base", fingerprint=images.install_fingerprint(self.spec))
+        self.saved_state(variant, new, 60)
+        self.assertEqual(
+            self.plan(), [f"- {name}: new warm state (base build changed)"]
+        )
 
     def test_an_expired_licence_stops_runs(self):
         warm = self.build("warm", expires=time.time() - 3 * DAY)
