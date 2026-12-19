@@ -666,10 +666,29 @@ confirms_type = 6
         self.assertIsNone(self.summary["result"])
         self.assertEqual(self.summary["attempts"], [])
 
-    def test_refused_before_reboot_is_not_an_expected_disconnect(self):
+    def test_ssh_failures_before_reboot_are_not_expected_disconnects(self):
+        for diagnostic, reason, calls in (
+            (
+                "ssh: connect to host 127.0.0.1 port 2222: Connection refused",
+                "ssh_connection_refused",
+                3,
+            ),
+            ("Connection timed out during banner exchange", "ssh_handshake", 1),
+            (
+                "Received disconnect from 127.0.0.1 port 2222:2: Too many authentication failures\n"
+                "Disconnected from 127.0.0.1 port 2222",
+                "ssh_authentication",
+                1,
+            ),
+        ):
+            with self.subTest(reason=reason):
+                self.events.clear()
+                self.check_ssh_failure(diagnostic, reason, calls)
+
+    def check_ssh_failure(self, diagnostic, reason, calls):
         self.run.ssh_port = 2222
         self.run.user = "tester"
-        refusal = b"ssh: connect to host 127.0.0.1 port 2222: Connection refused\n"
+        refusal = (diagnostic + "\n").replace("\n", "\r\n").encode()
         with (
             mock.patch("desk.guest.ssh_argv", return_value=["ssh"]),
             mock.patch("desk.guest.subprocess") as transport,
@@ -680,20 +699,23 @@ confirms_type = 6
                 [], 255, b"", refusal
             )
             said = self.execute('[[step]]\nexec = "reboot"\nrc = 255\n', 2)
-        self.assertEqual(transport.run.call_count, 3)
+        self.assertEqual(transport.run.call_count, calls)
         self.assertNotIn("PASS", said)
         (step,) = [ev for ev in self.events if "step" in ev]
         self.assertEqual(step["outcome"], "not_checked")
-        self.assertIn("Connection refused", step["detail"])
+        self.assertEqual(step["reason"], reason)
+        self.assertIn(" ".join(diagnostic.splitlines()), step["detail"])
         md = self.report()
         self.assertIn("result: NOT CHECKED", md)
         self.assertIn("not checked at step 1 (exec reboot)", md)
-        self.assertIn("Connection refused", md)
+        self.assertIn(" ".join(diagnostic.splitlines()), md)
         self.assertIn("[output](step-output/", md)
         self.assertEqual(self.summary["result"], "not_checked")
         (saved,) = self.summary["attempts"][0]["steps"]
+        self.assertTrue(saved["guest_unavailable"])
         self.assertEqual(
-            (saved["step"], saved["reason"]), (1, "ssh_connection_refused")
+            (saved["step"], saved["outcome"], saved["reason"]),
+            (1, "not_checked", reason),
         )
         self.assertNotIn("reboot", str(self.summary))
 

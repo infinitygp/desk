@@ -81,10 +81,14 @@ since a full disk that ends QEMU shows in the step only as "Connection refused".
 
 How a lost connection is told from a command's own exit code 255, and what is sent again:
 
-- ssh's own 255 is told from a command's by what ssh prints last at `LogLevel=ERROR`.
+- Desk reads ssh's last diagnostic at `LogLevel=ERROR`. For a disconnect after too
+  many authentication failures the reason precedes `Disconnected from` for the same peer.
 - When ssh prints nothing (a closed connection is logged at INFO), it is told by `exit 0`
   failing too.
-- A connection the guest resets in the handshake started nothing, so it is sent again.
+- Desk retries a handshake reset. A peerless `kex_exchange_identification` after
+  other stderr output is not enough to retry: a guest command may already have run.
+- A lone banner exchange timeout counts as a failed handshake, but names no peer.
+  Desk does not resend the command on that evidence: it could have run ssh itself.
 - `rc = 255` accepts a guest exit of 255 or a disconnect during a command such
   as a reboot. It does not accept a refused connection, a failed handshake after
   retries or rejected authentication. These stop the scenario before a result.

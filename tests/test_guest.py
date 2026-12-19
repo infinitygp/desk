@@ -47,8 +47,11 @@ class SshsOwnFailure(unittest.TestCase):
                                         b"kex_exchange_identification: read: Connection reset by peer\r\n")
 
     def run_ssh(self, *answers):
-        with mock.patch("desk.guest.subprocess.run", side_effect=list(answers)) as ran, \
-                mock.patch("desk.guest.time.sleep"):
+        with (
+            mock.patch("desk.guest.ssh_argv", return_value=["ssh"]),
+            mock.patch("desk.guest.subprocess.run", side_effect=list(answers)) as ran,
+            mock.patch("desk.guest.time.sleep"),
+        ):
             r = guest.ssh_run(2222, "tester", "true", capture=True)
         return r, ran.call_count
 
@@ -63,9 +66,30 @@ class SshsOwnFailure(unittest.TestCase):
         exits = subprocess.CompletedProcess([], 255, b"", b"")
         printed = subprocess.CompletedProcess([], 255, b"half\n", self.RESET.stderr)
         dropped = subprocess.CompletedProcess([], 255, b"", b"client_loop: send disconnect: Broken pipe\n")
-        for r in (exits, printed, dropped):
+        warned = subprocess.CompletedProcess(
+            [], 255, b"", b"started\n" + self.RESET.stderr
+        )
+        for r in (exits, printed, dropped, warned):
             with self.subTest(r=r):
                 self.assertEqual(self.run_ssh(r), (r, 1))
+
+    def test_a_guest_can_run_ssh_itself_and_exit_255(self):
+        banner = b"Connection timed out during banner exchange\r\n"
+        auth = (
+            b"Received disconnect from 127.0.0.1 port 2222:2: Too many authentication failures\r\n"
+            b"Disconnected from 127.0.0.1 port 2222\r\n"
+        )
+        for out, err in (
+            (b"started\n", banner),
+            (b"started\n", auth),
+            (b"", b"started\n" + banner),
+            (b"", auth.replace(b"2222", b"22")),
+            (b"", b"Disconnected from 127.0.0.1 port 2222\r\n"),
+        ):
+            with self.subTest(out=out, err=err):
+                r = subprocess.CompletedProcess([], 255, out, err)
+                self.assertEqual(self.run_ssh(r), (r, 1))
+                guest.lost(r, 2222, "tester", "step 'x'", allow_disconnect=True)
 
     def test_lost_believes_ssh_although_exit_0_answers_again(self):
         answered = subprocess.CompletedProcess([], 0, b"", b"")

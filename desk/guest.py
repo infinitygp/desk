@@ -123,7 +123,9 @@ def _ps_argument(arg: str) -> str:
     return "'" + arg.replace("'", "''") + "'"
 
 
-def _ssh_failure(r: subprocess.CompletedProcess, port: int) -> str | None:
+def _ssh_failure(
+    r: subprocess.CompletedProcess, port: int, *, for_retry: bool = False
+) -> str | None:
     """Classify ssh's last diagnostic at LogLevel=ERROR, without copying guest output."""
     lines = (r.stderr or b"").decode(errors="replace").strip().splitlines()
     if r.returncode != 255 or not lines:
@@ -135,6 +137,16 @@ def _ssh_failure(r: subprocess.CompletedProcess, port: int) -> str | None:
     # With stdout the command started; it may itself have run ssh.
     if r.stdout:
         return None
+    # These diagnostics name no peer. A nested ssh could have timed out or
+    # printed a reset after the command already wrote something to stderr.
+    if (
+        for_retry
+        and len(lines) > 1
+        and line.startswith("kex_exchange_identification: ")
+    ):
+        return None
+    if not for_retry and lines == ["Connection timed out during banner exchange"]:
+        return "ssh_handshake"
     if re.match(rf"ssh: connect to host {host}: Connection refused", line):
         return "ssh_connection_refused"
     if re.match(
@@ -148,6 +160,13 @@ def _ssh_failure(r: subprocess.CompletedProcess, port: int) -> str | None:
         return "ssh_negotiation"
     if re.match(r"\S+@127\.0\.0\.1: Permission denied \(", line):
         return "ssh_authentication"
+    # OpenSSH can follow the server's reason with a generic disconnect line.
+    if len(lines) > 1 and re.fullmatch(rf"Disconnected from {host}", line):
+        line = lines[-2]
+    if re.fullmatch(
+        rf"Received disconnect from {host}:\d+: Too many authentication failures", line
+    ):
+        return "ssh_authentication"
     return None
 
 
@@ -160,7 +179,7 @@ def ssh_run(port: int, user: str, command: str, *, capture: bool = False, input:
         if (
             pause is None
             or not capture
-            or _ssh_failure(r, port) not in ("ssh_connection_refused", "ssh_handshake")
+            or _ssh_failure(r, port, for_retry=True) not in ("ssh_connection_refused", "ssh_handshake")
         ):
             return r
         time.sleep(pause)
@@ -180,7 +199,7 @@ def connected(
     """ssh exits 255 when it did not reach the guest or lost it: then there is no answer, which
     callers must not read as an empty one (no failed units, no console errors)."""
     if r.returncode == 255:
-        why = (r.stderr or b"").decode(errors="replace").strip()[-300:]
+        why = " ".join((r.stderr or b"").decode(errors="replace").splitlines()).strip()[-300:]
         raise NoConnection(
             f"{what}: no SSH connection to the guest" + (f" ({why})" if why else ""),
             reason,
