@@ -553,7 +553,8 @@ and comparing: `[build]` runs in the first run only and the others take its arti
 After the last run it prints a line per run (its id, warm or cold start, `passed`, `FAILED at step K`
 or `NOT CHECKED` and why), a line per step with `passed X of Y` and its shortest and longest time,
 and a list of the steps that both passed and failed with each failure's first line and the runs it
-came from. A run desk could not finish (the guest lost, no memory) is not counted: none of its steps
+came from. Once the build succeeds, a setup failure (such as `qemu-img` failing to create
+an extra disk) leaves the next run to try again. A run desk could not finish is not counted: none of its steps
 count as passed or failed. Exit 1 when any counted run failed a step, else 2 when a run was not
 checked, 0 only when all N runs passed. `scenario check` and `run` warn about fixed waits
 (`wait = 2`, `sleep` in a command): they fail on a busy host and waste time on an idle one, so

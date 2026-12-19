@@ -12,7 +12,7 @@ from pathlib import Path
 
 import libvirt
 
-from .config import DeskError
+from .config import DeskError, NotDone
 
 # virtio-blk serials hold at most 20 bytes.
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,19}")
@@ -65,11 +65,23 @@ def _checked(name: str) -> str:
     return name
 
 
+def _lock(run):
+    """Keep cleanup of a failed create from removing another command's disk."""
+    from .runs import _flock
+
+    return _flock(run.dir / ".disks.lock", "another command changing extra disks", 60)
+
+
 def add(run, size: str, name: str | None = None) -> str:
     from . import macos
 
     macos.check_disk(run.graphics)
     size, name = parse(f"{size}:{name}" if name else size)
+    with _lock(run):
+        return _add(run, size, name)
+
+
+def _add(run, size: str, name: str | None) -> str:
     dom = run.dom()
     existing = {f.stem for f in directory(run).glob("*.qcow2")} if directory(run).exists() else set()
     if name is None:
@@ -82,7 +94,24 @@ def add(run, size: str, name: str | None = None) -> str:
         raise DeskError("no free disk name in the guest")
     directory(run).mkdir(exist_ok=True)
     path = directory(run) / f"{name}.qcow2"
-    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", str(path), size], check=True)
+    try:
+        subprocess.run(
+            ["qemu-img", "create", "-q", "-f", "qcow2", str(path), size],
+            check=True,
+            stderr=subprocess.PIPE,
+            timeout=60,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        path.unlink(missing_ok=True)
+        if isinstance(e, subprocess.TimeoutExpired):
+            raise NotDone(
+                f"qemu-img create for disk {name} timed out after {e.timeout}s"
+            ) from e
+        why = " ".join((e.stderr or b"").decode(errors="replace").split())[-500:]
+        raise NotDone(
+            f"qemu-img create for disk {name} failed (exit {e.returncode})"
+            + (f": {why}" if why else "")
+        ) from e
     path.chmod(0o644)
     try:
         dom.attachDeviceFlags(_xml(path, name, dev), libvirt.VIR_DOMAIN_AFFECT_LIVE)
@@ -95,6 +124,11 @@ def add(run, size: str, name: str | None = None) -> str:
 
 def remove(run, name: str, timeout: float = 30) -> None:
     path = directory(run) / f"{_checked(name)}.qcow2"
+    with _lock(run):
+        _remove(run, name, path, timeout)
+
+
+def _remove(run, name: str, path: Path, timeout: float) -> None:
     if not path.exists():
         raise DeskError(f"no disk {name} (desk disk ls)")
     dom = run.live_domain()

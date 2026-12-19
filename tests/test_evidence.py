@@ -810,6 +810,44 @@ confirms_type = 6
         self.assertNotIn("no copy", verdict)
         self.assertIn("no copy", history)
 
+    def test_disk_creation_failure_does_not_stop_a_series_after_build(self):
+        self.run.dom.return_value.XMLDesc.return_value = "<domain/>"
+        tool = self.root / "qemu-img"
+        tool.write_text("""#!/bin/sh
+: > "$5"
+if mkdir "$5.tried" 2>/dev/null; then
+    echo "No space left on device" >&2
+    exit 1
+fi
+""")
+        tool.chmod(0o755)
+        with mock.patch.dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}"):
+            said = self.execute(
+                'disks = ["1G:data"]\n[build]\nrun = "mkdir built"\n'
+                '[[step]]\nhost = ["test", "-d", "built"]\n',
+                2,
+                "--repeat",
+                "2",
+            )
+        self.assertIn("NOT CHECKED: setup (disk): qemu-img create", said)
+        self.assertIn("No space left on device", said)
+        self.assertIn("1 of 2 runs counted, 1 not checked", said)
+        self.run.dom.return_value.attachDeviceFlags.assert_called_once()
+        failed, ready = [ev for ev in self.events if "setup" in ev]
+        self.assertEqual(
+            (failed["setup"], failed["setup_stage"]), ("not_checked", "disk")
+        )
+        self.assertIn("No space left on device", failed["detail"])
+        self.assertEqual(ready["setup"], "ready")
+        self.assertIn("setup (disk) NOT CHECKED: " + failed["detail"], self.report())
+        first, second = self.summary["attempts"]
+        self.assertEqual(
+            (first["result"], first["setup_stage"]), ("not_checked", "disk")
+        )
+        self.assertEqual(first["steps"], [])
+        self.assertTrue(second["build_skipped"])
+        self.assertEqual(second["result"], "passed")
+
     def test_build_time_is_not_artifact_lookup_and_commands_stay_out(self):
         steps = '[build]\nrun = "echo private"\n[[step]]\nhost = ["true"]\n'
         self.execute(steps, 0)
