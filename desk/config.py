@@ -742,7 +742,8 @@ def write_image(name: str, data: dict) -> Path:
     IMAGES.mkdir(parents=True, exist_ok=True)
     lines = ["# Written by desk image add, set and save, which keep no comments; editing it by hand is fine."]
     for key in ("distro", "desktop", "addons", *sorted(set(data) - {"distro", "desktop", "addons"})):
-        if data.get(key) not in (None, []):
+        # An empty setting overrides the block's list; only addons defaults to [].
+        if data.get(key) is not None and (key != "addons" or data[key]):
             lines.append(f"{key} = {_toml_value(data[key])}")
     f = _image_file(name)
     tmp = f.with_name(f".{f.name}.{os.getpid()}")

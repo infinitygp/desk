@@ -32,6 +32,8 @@ name, Microsoft's release-specific `iso_url` and `iso_sha256`. Keep `[versions.1
 in that table. 25H2 has no `PITRTask`, so its list is empty. A missing task that *is*
 listed still fails provisioning. The warm fingerprint uses the script as sent to the
 guest: for 26H2 that is the same script as before the block had versions.
+In an image file, `windows_setup_tasks = []` overrides the block's list with no tasks.
+Omit the key to inherit the list for that release.
 
 Before listing the new release, build it, warm it, run `desk selftest IMAGE --reboot`
 and check the installed build in a run (the desktop watermark can show an older build):

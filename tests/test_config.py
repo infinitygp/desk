@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from desk import config
+from desk import config, images
 from desk.config import CONFIG_DIR, IMAGES, IMAGES_DIR, DeskError, list_images, load_image
 
 
@@ -33,6 +33,16 @@ class HostFiles(unittest.TestCase):
 
 
 class Composition(HostFiles):
+    def test_changing_cpus_keeps_an_empty_windows_setup_task_override(self):
+        image = self.images() / "windows-11.toml"
+        image.write_text('distro = "windows-11"\nwindows_setup_tasks = []\n')
+        config.set_image("windows-11", {"vcpus": 6})
+        self.assertEqual(tomllib.loads(image.read_text())["windows_setup_tasks"], [])
+        spec = load_image("windows-11")
+        self.assertEqual(spec.vcpus, 6)
+        script = images._script_bytes(spec, spec.provision_scripts[0])
+        self.assertIn(b"'\\Microsoft\\Windows\\Setup\\' = @()", script)
+
     def test_an_image_is_its_blocks(self):
         spec = load_image("fedora-44-gnome")
         self.assertEqual((spec.installer, spec.desktop, spec.dir), ("kickstart", "gnome", IMAGES_DIR / "distros" / "fedora"))
