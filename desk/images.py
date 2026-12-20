@@ -71,6 +71,15 @@ def current(link: Path) -> Path | None:
     return link.resolve() if link.is_symlink() and link.exists() else None
 
 
+def pin_builds(spec: ImageSpec) -> ImageSpec:
+    """Keep the same builds through a promotion, including any already pinned by a selftest."""
+    if base := current(spec.base_dir):
+        spec = replace(spec, base_version=base.name.removeprefix(f"{spec.base_name}."))
+    if warm := current(spec.warm_dir):
+        spec = replace(spec, warm_version=warm.name.removeprefix(f"{spec.name}."))
+    return spec
+
+
 # Image settings that do not change what ends up in the guest (the files the URLs lead to are
 # named, version included, by virtio_win_iso and openssh_msi).
 NOT_IN_GUEST = ("name", "dir", "distro", "base_version", "warm_version", "rebuild_days", "expiry", "calm_seconds",

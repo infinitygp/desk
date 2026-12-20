@@ -15,7 +15,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from . import config, guest, images, macos, runs
+from . import config, guest, images, macos, maintain, runs
 from .config import BASE, WARM, DeskError
 from .virt import backing_files, reflink_copy
 
@@ -101,6 +101,7 @@ def save(name: str, run: runs.Run) -> Path:
         check_name(name)
         # Before the guest goes down: what can be refused is refused while the run is as it was.
         source = _source_base(disk, spec)
+        expires = maintain.licence_end(spec, source)
         _stop_guest(run, spec)
         version = images.new_version()
         derived = replace(spec, name=name, base=None, derived_from=run.image, base_version=version,
@@ -122,10 +123,14 @@ def save(name: str, run: runs.Run) -> Path:
                     if src.is_file():
                         subprocess.run(["qemu-img", "convert", "-O", "qcow2", str(src), str(build / loader)],
                                        capture_output=True, check=True, timeout=CONVERT_TIMEOUT)
-            extra = {"derived_from": run.image, "source_run": run.id, "source_base": str(source),
-                     "timezone": spec.timezone, "layout": spec.layout}
+            extra: dict[str, str | float] = {
+                "derived_from": run.image,
+                "source_run": run.id,
+                "source_base": str(source),
+                "timezone": spec.timezone,
+                "layout": spec.layout,
+            }
             # The licence clock of the image it came from goes on running in the copy.
-            expires = runs.warm_meta(spec).get("expires")
             if expires is not None:
                 extra["expires"] = expires
             images._seal(derived, extra)

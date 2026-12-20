@@ -10,6 +10,7 @@ otherwise the current builds stay and the failure is recorded for `desk image li
 
 import fcntl
 import json
+import math
 import os
 import shutil
 import signal
@@ -72,11 +73,56 @@ def record(image: str, key: str, *, started: float | None = None, **data) -> Non
         os.replace(tmp, STATUS)
 
 
-def days_left(spec: ImageSpec, *, base: Path | None = None) -> float | None:
-    meta = runs.warm_meta(spec)
-    if base is not None and meta.get("base") != str(base):
+def _licence_members(spec: ImageSpec) -> Iterable[ImageSpec]:
+    # A selftest may be trying a particular build before it becomes current.
+    yield spec
+    for name in families({}).get(spec.base_name, []):
+        if name != spec.name:
+            yield load_image(name)
+
+
+def _expiry(meta: dict) -> float | None:
+    value = meta.get("expires")
+    if value is not None and (
+        type(value) not in (int, float) or not math.isfinite(value)
+    ):
+        raise ValueError("invalid licence end")
+    return value
+
+
+def licence_end(
+    spec: ImageSpec, base: Path | None, members: Iterable[ImageSpec] | None = None
+) -> float | None:
+    """Earliest reading for this install, even when only a variant has one."""
+    if base is None:
         return None
-    expires = meta.get("expires")
+    if spec.derived_from:
+        return _expiry(json.loads((base / "meta.json").read_text()))
+    owner = load_image(spec.base) if spec.base else spec
+    if not owner.expiry:
+        return None
+    readings = []
+    for member in members if members is not None else _licence_members(spec):
+        try:
+            if not (member.warm_dir / "memory.save").is_file():
+                continue
+            meta = runs.warm_meta(member)
+            if not isinstance(meta, dict):
+                raise ValueError("invalid warm metadata")
+            if meta.get("base") == str(base) and (end := _expiry(meta)) is not None:
+                readings.append(end)
+        except (OSError, ValueError, OverflowError) as e:
+            # A broken variant is reported on its own row, not every sibling's.
+            if member.name == spec.name or members is not None:
+                raise DeskError(
+                    f"cannot read the licence of {member.name}; check {member.warm_dir}/meta.json"
+                ) from e
+    return min(readings, default=None)
+
+
+def days_left(spec: ImageSpec) -> float | None:
+    base = spec.base_dir.resolve() if spec.base_dir.exists() else None
+    expires = licence_end(spec, base)
     return None if expires is None else (expires - time.time()) / 86400
 
 
@@ -111,28 +157,19 @@ def base_reasons(spec: ImageSpec, members: Iterable[ImageSpec]) -> list[str]:
     meta_file = cur / "meta.json"
     meta = json.loads(meta_file.read_text()) if meta_file.exists() else {}
     created = meta.get("created", (cur / "disk.qcow2").stat().st_mtime)
-    # The only reading of the installation's licence may be in a variant.
-    readings = []
-    if spec.expiry:
-        for member in members:
-            if not (member.warm_dir / "memory.save").is_file():
-                continue
-            left = days_left(member, base=cur)
-            if left is not None:
-                readings.append(left)
     return list(
         install_changes(
             spec,
             meta,
             images.install_fingerprint(spec),
             created,
-            min(readings, default=None),
+            licence_end(spec, cur, members),
         ).values()
     )
 
 
 def install_changes(
-    spec: ImageSpec, meta: dict, fingerprint: str, created: float, left: float | None
+    spec: ImageSpec, meta: dict, fingerprint: str, created: float, expires: float | None
 ) -> dict[str, str]:
     reasons = {}
     if meta.get("fingerprint") != fingerprint:
@@ -140,7 +177,7 @@ def install_changes(
     age = (time.time() - created) / 86400
     if spec.rebuild_days and age >= spec.rebuild_days - SLACK_DAYS:
         reasons["base_age"] = f"base is {age:.0f} days old"
-    if spec.expiry and left is not None and left < RENEW_DAYS:
+    if expires is not None and (left := (expires - time.time()) / 86400) < RENEW_DAYS:
         reasons["licence_due"] = f"licence runs out in {left:.0f} days"
     return reasons
 

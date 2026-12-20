@@ -46,12 +46,14 @@ class ImageFixture(unittest.TestCase):
         config.add_image(self.base, None, ["extra"], {})
         self.spec = config.load_image(self.name)
 
-    def build(self, warm=False, version="20261001-100000", spec=None):
+    def build(self, warm=False, version="20261001-100000", spec=None, expires=None):
         spec = spec or self.spec
         link = spec.warm_dir if warm else spec.base_dir
         target = link.with_name(f"{link.name}.{version}")
         target.mkdir(parents=True)
         meta = {"image": link.name, "created": time.time()}
+        if expires is not None:
+            meta["expires"] = expires
         (target / "VARS.qcow2").touch()
         if warm:
             meta.update(
@@ -75,6 +77,105 @@ class ImageFixture(unittest.TestCase):
 
 
 class Inventory(ImageFixture):
+    def test_a_bad_variant_reading_does_not_expire_its_base(self):
+        base = config.load_image(self.base)
+        self.build()
+        end = time.time() + 60 * 86400
+        self.build(True, spec=base, expires=end)
+        self.build(True, expires=False)
+        rows = {r["name"]: r for r in inventory.inventory()["images"]}
+        self.assertEqual(rows[self.base]["expires"], end)
+        self.assertEqual(rows[self.name]["state"], "broken")
+        self.assertEqual(maintain.check_usable(base), [])
+
+    def test_up_rechecks_the_install_after_waiting_for_memory(self):
+        base = config.load_image(self.base)
+        self.build()
+        self.build(True, spec=base, expires=time.time() + 60 * 86400)
+
+        def promote(_):
+            self.build(version="20261002-100000")
+            self.build(True, expires=time.time() - 3 * 86400)
+
+        with (
+            mock.patch.object(runs, "check_memory", side_effect=promote),
+            mock.patch.object(runs, "qemu_img_overlay") as overlay,
+            self.assertRaisesRegex(config.DeskError, "ran out 3 days ago"),
+        ):
+            runs.up(base, cold=True, unattended=True)
+        overlay.assert_not_called()
+
+    def test_windows_licence_follows_the_install(self):
+        self.enterContext(
+            mock.patch.multiple(maintain, BASE=config.BASE, WARM=config.WARM)
+        )
+        self.enterContext(mock.patch.multiple(cli, BASE=config.BASE, WARM=config.WARM))
+        _, older = config.add_image("windows-11.25h2", None, ["extra"], {})
+        expired, valid = time.time() - 3 * 86400, time.time() + 60 * 86400
+        for variant in (self.name, older):
+            spec = config.load_image(variant)
+            base = config.load_image(spec.base)
+            self.build(spec=base)
+            self.build(True, spec=base, expires=expired)
+            current = self.build(version="20261002-100000", spec=base)
+            self.assertIsNone(inventory.inventory(base.name)["image"]["expires"])
+            self.assertEqual(maintain.check_usable(base), [])
+            for version, days, end, old in (
+                ("20261002-100000", 60, valid, expired),
+                ("20261003-100000", -3, expired, valid),
+            ):
+                with self.subTest(image=base.name, days=days):
+                    warm = base.warm_dir / "meta.json"
+                    warm.write_text(
+                        json.dumps({**json.loads(warm.read_text()), "expires": old})
+                    )
+                    self.build(True, version, spec, end)
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        cli.main(["image", "list"])
+                    line = next(
+                        s
+                        for s in out.getvalue().splitlines()
+                        if s.split()[0] == base.name
+                    )
+                    self.assertIn("predates its base image", line)
+                    self.assertIn(f"licence ends in {days} days", line)
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        cli.main(["image", "list", "--json"])
+                    rows = {r["name"]: r for r in json.loads(out.getvalue())["images"]}
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        cli.main(["image", "show", base.name, "--json"])
+                    row = json.loads(out.getvalue())["image"]
+                    self.assertEqual(row, rows[base.name])
+                    self.assertEqual(row["expires"], end)
+                    self.assertEqual(rows[variant]["expires"], end)
+                    self.assertIn("base_changed", row["stale_reasons"])
+                    self.assertEqual("licence_due" in row["stale_reasons"], days < 0)
+                    self.assertEqual(row["cold_disk"], str(current / "disk.qcow2"))
+                    self.assertIsNone(row["resume_disk"])
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        self.assertTrue(maintain.maintain(only=variant, dry_run=True))
+                    if days > 0:
+                        self.assertEqual(maintain.check_usable(base), [])
+                        self.assertIn(
+                            "new warm state (base build changed)", out.getvalue()
+                        )
+                        self.assertNotIn("new install", out.getvalue())
+                    else:
+                        self.assertIn(
+                            "new install (licence runs out in -3 days)", out.getvalue()
+                        )
+                        with (
+                            mock.patch.object(runs, "_up") as start,
+                            contextlib.redirect_stderr(io.StringIO()) as err,
+                            self.assertRaises(SystemExit) as exit,
+                        ):
+                            cli.main(["up", base.name, "--cold"])
+                        start.assert_not_called()
+                        self.assertEqual(exit.exception.code, 2)
+                        self.assertIn(
+                            f"desk maintain --only {base.name}", err.getvalue()
+                        )
+
     def test_variant_token_in_both_cli_views_and_across_builds(self):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             cli.main(["image", "list", "--json"])

@@ -6,7 +6,6 @@ import json
 import math
 import re
 import stat
-import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -173,15 +172,16 @@ def _describe(spec: ImageSpec, status: dict) -> dict:
     warm_build = _build(spec.name, warm, wm)
     if base and bm.get("derived_from") != spec.derived_from:
         raise ValueError("wrong source")
-    expires = (bm if spec.derived_from else wm).get("expires")
-    left = None if expires is None else (_number(expires) - time.time()) / 86400
+    expires = maintain.licence_end(spec, base)
     reasons = []
     if not base:
         reasons.append("missing_base")
     elif not (base / "domain.xml").is_file():
         raise ValueError("missing domain")
     elif not spec.derived_from:
-        reasons.extend(maintain.install_changes(spec, bm, install, bm["created"], left))
+        reasons.extend(
+            maintain.install_changes(spec, bm, install, bm["created"], expires)
+        )
     if warm and warm_build:
         warm_build["base_id"] = _build_id(spec.base_name, Path(wm["base"]))
         reasons.extend(maintain.warm_changes(spec, warm, base, wm, provision))

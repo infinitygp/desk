@@ -157,6 +157,10 @@ class Due(unittest.TestCase):
             due = f"- {name}: new install (licence runs out in 5 days)"
             self.assertIn(due, self.plan())
             self.assertEqual(self.plan(variant), [due])
+            self.assertIn("runs out in 5 days", maintain.check_usable(self.spec)[0])
+            self.saved_state(name, base, 60)
+            self.assertEqual(self.plan(variant), [due])
+            self.assertIn("runs out in 5 days", maintain.check_usable(self.spec)[0])
 
     def test_earliest_licence_of_this_install_only(self):
         name = "windows-11"
@@ -173,6 +177,9 @@ class Due(unittest.TestCase):
             self.plan(), [f"- {name}, {variant}: up to date, selftest only"]
         )
         self.saved_state(name, base, 3)
+        self.assertIn(
+            "runs out in 3 days", maintain.check_usable(load_image(variant))[0]
+        )
         self.assertEqual(
             self.plan(variant), [f"- {name}: new install (licence runs out in 3 days)"]
         )
@@ -183,7 +190,8 @@ class Due(unittest.TestCase):
         )
 
     def test_an_expired_licence_stops_runs(self):
-        warm = self.build("warm", expires=time.time() - 3 * DAY)
+        base = self.build("base")
+        warm = self.build("warm", base=str(base), expires=time.time() - 3 * DAY)
         (warm / "memory.save").write_bytes(b"")
         with self.assertRaisesRegex(DeskError, "ran out 3 days ago"):
             maintain.check_usable(self.spec)

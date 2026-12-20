@@ -679,8 +679,10 @@ retrying with `--from`, include the `type` too. An unrelated check never counts.
   Notepad after each character. A mismatch stops typing and reports how many characters
   were sent, how many the editor holds and what it shows.
 - `desk maintain` renews images with a warm state and installed macOS images, skipping
-  derived images. A Windows variant can trigger renewal of its shared install even when
-  the base has no warm state. Run maintenance by hand or from the optional weekly timer
+  derived images. The image list, `desk up` and maintenance use the earliest Windows
+  licence end recorded by a current warm state of this install, even if only a variant
+  has it. `base_changed` means the warm state is old, not that the licence expired.
+  Run maintenance by hand or from the optional weekly timer
   (`desk doctor` says whether it is on). If `--only` has room
   for the base but refuses a variant for lack of memory, the current build stays available;
   retry when the host has room for the variant and the reserve. Only the timer retries

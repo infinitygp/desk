@@ -756,8 +756,7 @@ def up(
         _checked_id(run_id)
     macos.check_up(spec, displays=displays, resolution=resolution, usbvfiod=usbvfiod)
     screen, emulator = macos.screen(spec)
-    for warning in check_usable(spec):
-        print(f"[desk] warning: {warning}", file=sys.stderr)
+    check_usable(spec)  # Refuse an expired install before waiting for memory.
     queued = time.monotonic()
     # Weekly maintenance has its own retry window and must not reclaim other runs.
     if not unattended:
@@ -858,7 +857,12 @@ def _up(
     if spec.base and load_image(spec.name).base != spec.base:
         raise DeskError(f"{spec.name} changed while waiting to start; try again")
     require_build(spec)
-    # Pin the builds now: `desk maintain` may switch the current ones while this run starts.
+    # Maintenance may have switched builds while we waited. Check and boot the same install.
+    from .maintain import check_usable
+
+    spec = images.pin_builds(spec)
+    for warning in check_usable(spec):
+        print(f"[desk] warning: {warning}", file=sys.stderr)
     base_dir, warm_dir = spec.base_dir.resolve(), spec.warm_dir.resolve()
     warm = warm_dir / "memory.save"
     saved_xml = None

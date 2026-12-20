@@ -485,9 +485,10 @@ Every install and every warm state is a build of its own, `base/<image>.<version
 and re-warms the images whose definition changed. [macOS](macos.md) has no warm state and
 sets no `rebuild_days`: only a change to the install definition calls for a new install.
 
-For renewal, desk uses the earliest licence end recorded in the current warm states made
-from this install. A variant may have the only reading. Saved copies and warm states from
-an older install do not count.
+The inventory, `desk up` (including `--cold`) and `desk maintain` use the earliest licence
+end recorded in the current warm states made from this install. A variant may have the
+only reading. Without one, `expires` is null, even if a warm state from the previous
+install still has a date. A saved copy uses its own recorded date.
 
 New builds are selftested next to the current ones and become current only when every member of
 the family passes; otherwise the current builds stay, and `desk up` and `desk image list` show

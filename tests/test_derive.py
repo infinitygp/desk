@@ -35,7 +35,10 @@ class Save(unittest.TestCase):
         self.warm = home / "warm" / "windows-11.20261002-030000"
         self.warm.mkdir(parents=True)
         (self.warm / images.PROVISIONED).write_text("provisioned")
-        (self.warm / "meta.json").write_text(json.dumps({"expires": EXPIRES}))
+        (self.warm / "memory.save").touch()
+        (self.warm / "meta.json").write_text(
+            json.dumps({"base": str(self.base), "expires": EXPIRES})
+        )
         (home / "warm" / "windows-11").symlink_to(self.warm.name)
         (home / "base" / "windows-11").symlink_to(self.base.name)
         self.dom = mock.Mock()
@@ -166,6 +169,13 @@ class Save(unittest.TestCase):
         # An image that tracks none gives the copy none.
         (self.warm / "meta.json").write_text("{}")
         build, _ = self.save("xlu2")
+        self.assertNotIn("expires", json.loads((build / "meta.json").read_text()))
+
+    def test_a_replacement_installs_licence_does_not_follow_an_older_run(self):
+        (self.warm / "meta.json").write_text(
+            json.dumps({"base": "another install", "expires": EXPIRES})
+        )
+        build, _ = self.save()
         self.assertNotIn("expires", json.loads((build / "meta.json").read_text()))
 
     def test_a_run_that_is_off_is_not_asked_to_shut_down(self):
