@@ -221,6 +221,11 @@ class Gc(unittest.TestCase):
 
     def test_damaged_trace_does_not_block_idle_cleanup_or_report_retention(self):
         run = self.run_idle_for("damaged", 3)
+        broken = self.run_idle_for("broken", 3)
+        other_trace = self.capture(broken)
+        metadata = broken.dir / "run.json"
+        original = metadata.read_bytes()
+        metadata.write_text("[]")
         trace = self.capture(run)
         store = Store(run)
         complete = store.load("s1")
@@ -231,7 +236,7 @@ class Gc(unittest.TestCase):
         idle = self.run_idle_for("idle", 3)
         busy = self.run_idle_for("busy", 3)
         reports = evidence.REPORTS
-        for name in ("damaged", "damaged-123", "expired"):
+        for name in ("damaged", "damaged-123", "broken-1", "expired"):
             out = reports / name
             out.mkdir(parents=True)
             (out / "report.md").write_text("existing report")
@@ -253,6 +258,8 @@ class Gc(unittest.TestCase):
             )
             self.assertFalse((reports / "expired").exists())
             for text in (
+                str(metadata),
+                "expected an object",
                 "run damaged",
                 "s1.json",
                 "artifacts[0].name",
@@ -268,8 +275,12 @@ class Gc(unittest.TestCase):
             self.assertEqual(runs.load(busy.id).last_used, busy.last_used)
             self.assertEqual((run.dir / "log.jsonl").read_bytes(), timeline)
             self.assertCountEqual(
-                [p.name for p in reports.iterdir()], ["damaged", "damaged-123", "idle"]
+                [p.name for p in reports.iterdir()],
+                ["damaged", "damaged-123", "broken-1", "idle"],
             )
+            self.assertEqual(other_trace.read_bytes(), b"complete trace")
+            metadata.write_bytes(original)
+            runs.load(broken.id).touch()
             saved = shutil.copy2(trace, self.home / "saved.pml")
             self.assertEqual(
                 sha256(saved.read_bytes()).hexdigest(),

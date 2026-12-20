@@ -292,23 +292,40 @@ def _checked_id(run_id: str) -> str:
 
 def load(run_id: str) -> Run:
     f = RUNS / run_id / "run.json"
-    if not f.is_file():
-        raise DeskError(f"no run {run_id!r}")
-    data = json.loads(f.read_text())
-    # Another desk version may have written fields this one does not know (or lack new ones).
-    known = {f.name for f in fields(Run)}
-    return Run(**{k: v for k, v in data.items() if k in known})
+    try:
+        data = json.loads(f.read_text())
+        if not isinstance(data, dict):
+            raise ValueError("expected an object")
+        # Another desk version may have written fields this one does not know (or lack new ones).
+        known = {field.name for field in fields(Run)}
+        run = Run(**{k: v for k, v in data.items() if k in known})
+        if (
+            run.id != run_id
+            or not isinstance(run.domain, str)
+            or not isinstance(run.created, (float, int))
+            or not isinstance(run.last_used, (float, int))
+        ):
+            raise ValueError("invalid run identity or timestamps")
+        return run
+    except FileNotFoundError:
+        raise DeskError(f"no run {run_id!r}") from None
+    except (OSError, ValueError, TypeError) as e:
+        raise DeskError(
+            f"cannot read {f}: {e}; save the run directory and restore run.json"
+        ) from None
 
 
-def all_runs() -> list[Run]:
+def all_runs(damaged: set[str] | None = None) -> list[Run]:
     if not RUNS.exists():
         return []
     found = []
     for p in RUNS.iterdir():
         try:
             found.append(load(p.name))
-        except (DeskError, FileNotFoundError, ValueError, TypeError):
-            continue  # half-created, foreign, or taken down since the listing
+        except DeskError as e:
+            if damaged is not None and (p / "run.json").exists():
+                damaged.add(p.name)
+                print(f"[desk] warning: {e}", file=sys.stderr)
     return sorted(found, key=lambda r: r.created)
 
 
@@ -556,13 +573,14 @@ def gc_idle(verbose: bool = True) -> list[str]:
     that (evidence.finish takes the lock for the moment the domain is destroyed)."""
     from . import evidence, observe
 
-    candidates = all_runs()
+    damaged: set[str] = set()
+    candidates = all_runs(damaged)
     protected = {}
     for run in candidates:
         errors: list[str] = []
         if observe.needs_recovery(run, errors):
             protected[run.id] = errors
-    evidence.prune_reports(verbose, protected=set(protected))
+    evidence.prune_reports(verbose, protected=damaged | set(protected))
     ttl, removed = idle_ttl(), []
     for run in candidates:
         live = run.live_domain() is not None
