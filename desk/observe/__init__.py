@@ -575,6 +575,7 @@ def _finish(run, store: Store, guest: Guest, host: Host, s: Session, before: str
             keep_guest: bool) -> list[str]:
     p = PROVIDERS[s.provider]
     problems: list[str] = [f"interrupted: {s.error}"] if before == "interrupted" else []
+    s.artifacts = []
     try:
         if not live:
             problems.append("the VM is not running: nothing could be collected from the guest")
@@ -655,7 +656,6 @@ def _collect(guest: Guest, store: Store, s: Session, p: Provider, arts: list[Art
     there = guest.files(remote, hash=True, limit=900) if remote else {}
     dest = store.files(s.id)
     dest.mkdir(parents=True, exist_ok=True)
-    s.artifacts = []
     for a in arts:
         info = there.get(a.guest_path) or {}
         rec = {"name": a.name, "kind": a.kind, "guest_path": a.guest_path, "required": a.required,
@@ -743,7 +743,7 @@ def collect_all(run, reason: str, guest: Guest | None = None, host: Host | None 
     caller can stop the VM, retain its disk and report a desk failure rather than product success."""
     try:
         warnings: list[str] = []
-        sessions = Store(run).all(warnings)
+        sessions = Store(run).all(warnings, collecting=True)
         warnings.extend(f"observation {s.name()} ({s.provider}): {s.error or 'not complete'}"
                         for s in sessions if s.state in ("stopped", "failed") and not _finished(s))
         open_ = [s for s in sessions if s.state in COLLECTABLE or s.state in ("starting", "stopping")]

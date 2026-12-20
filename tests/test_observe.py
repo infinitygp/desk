@@ -646,6 +646,32 @@ class ProcMonLife(unittest.TestCase):
         warnings = observe.collect_all(self.run, "desk down", guest=self.guest, host=self.host)
         self.assertIn("nothing could be collected", warnings[0])
 
+    def test_a_broken_file_list_does_not_prevent_closing_the_owned_log(self):
+        self.start()
+        store = Store(self.run)
+        with store.edit("s1") as session:
+            session.artifacts = None
+        self.assertEqual(
+            observe.collect_all(self.run, "down", guest=self.guest, host=self.host), []
+        )
+        self.assertIn(["/AcceptEula", "/Terminate"], self.guest.execs("Procmon64.exe"))
+        received = store.load("s1")
+        self.assertTrue(received.complete)
+        self.assertEqual(Path(received.artifacts[0]["path"]).read_bytes(), pml_bytes(3))
+
+    def test_a_broken_file_list_does_not_hide_a_failed_transfer(self):
+        session = self.start()
+        store = Store(self.run)
+        with store.edit(session.id) as current:
+            current.artifacts = None
+        self.guest.fail["pull"] = guestops.ObserveError("scp exit 1")
+        warnings = observe.collect_all(
+            self.run, "down", guest=self.guest, host=self.host
+        )
+        self.assertIn("scp exit 1", "; ".join(warnings))
+        self.assertEqual(self.guest.disk[session.tool["pml"]], pml_bytes(3))
+        self.assertTrue(observe.needs_recovery(self.run))
+
     def test_a_damaged_session_keeps_the_disk_but_does_not_prevent_collecting_the_others(self):
         self.start()
         store = Store(self.run)

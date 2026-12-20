@@ -149,7 +149,7 @@ class Store:
         tmp.write_text(json.dumps(asdict(s), indent=1, ensure_ascii=False))
         os.replace(tmp, f)
 
-    def load(self, sid: str, *, check_files: bool = False) -> Session:
+    def load(self, sid: str, *, check_files: bool = False, collecting: bool = False) -> Session:
         f = self._file(sid)
         try:
             data = json.loads(f.read_text())
@@ -159,13 +159,14 @@ class Store:
             raise DeskError(f"{f} is damaged") from None
         known = {x.name for x in fields(Session)}
         s = Session(**{k: v for k, v in data.items() if k in known})
-        if check_files:
+        # Open sessions identify the tools to stop. Collection builds a fresh file list.
+        if check_files and (not collecting or s.state in ("stopped", "failed")):
             if "artifacts" not in data:
                 raise DeskError("missing artifacts list")
             s.check_artifacts()
         return s
 
-    def all(self, errors: list[str] | None = None) -> list[Session]:
+    def all(self, errors: list[str] | None = None, *, collecting: bool = False) -> list[Session]:
         """Teardown needs both the readable sessions to collect and any reason to keep the disk."""
         try:
             entries = list(self.dir.iterdir())
@@ -180,7 +181,7 @@ class Store:
                 known.add(f.stem)
                 try:
                     # Session IDs and tool ownership still matter when the file list is damaged.
-                    s = self.load(f.stem, check_files=errors is not None)
+                    s = self.load(f.stem, check_files=errors is not None, collecting=collecting)
                     if (s.id != f.stem or s.run != self.run.id or s.state not in STATES
                             or not isinstance(s.created, (float, int)) or not isinstance(s.stats, dict)):
                         raise DeskError("invalid session fields")
