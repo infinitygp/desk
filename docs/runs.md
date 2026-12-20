@@ -97,6 +97,14 @@ time sync off and keeps the offset in `run.json`.
   `calm_seconds`) and warns with the difference when it is 2 s or more or could not be read: a
   time service in the guest can set it back after desk set it.
 
+## SSH connections
+
+SSH and SCP share a connection for up to a minute after its last use. `desk doctor` shows
+the socket path. Under `$XDG_RUNTIME_DIR/desk-ssh` a hash of the absolute home separates
+stores, and OpenSSH's `%C` separates hosts, ports and users. The fallback is `ssh/mux`
+in the store itself. The socket directory must be private and its path short enough for
+OpenSSH's temporary name too. If neither location works, each command connects separately.
+
 ## Forwarding ports
 
 `desk forward` keeps an SSH tunnel per guest port in a background process

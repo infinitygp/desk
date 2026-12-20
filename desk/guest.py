@@ -1,11 +1,15 @@
 """In-band access to the guest: SSH for everyday work, qemu-guest-agent when there is no network."""
 
 import base64
+import hashlib
 import json
+import os
 import re
 import shlex
+import stat
 import subprocess
 import time
+from pathlib import Path
 
 from .config import HOME, SSH_KEY, DeskError
 from .virt import agent
@@ -20,17 +24,63 @@ _SSH_OPTS = [
     "-o", "ServerAliveInterval=30",
     "-o", "ServerAliveCountMax=4",
     "-o", "BatchMode=yes",
-    # One connection per guest and user, kept for a minute: a click by name takes several
-    # commands, and a new connection costs ~0.2 s and fails now and then under load.
-    "-o", "ControlMaster=auto",
-    "-o", f"ControlPath={HOME / 'ssh'}/%C",
-    "-o", "ControlPersist=60",
 ]
 
 
+def _owned_directory(path: Path, forbidden: int) -> bool:
+    info = path.lstat()
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and info.st_uid == os.getuid()
+        and not info.st_mode & forbidden
+        and os.access(path, os.W_OK | os.X_OK)
+    )
+
+
+def control_path() -> str | None:
+    """A private socket per store and SSH connection, or no sharing."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    candidates = []
+    if runtime:
+        store = hashlib.sha256(os.fsencode(HOME.absolute())).hexdigest()[:16]
+        candidates.append((Path(runtime), "desk-ssh", f"{store}-%C", 0o077))
+    # Older homes have a 0755 ssh directory. Leave its permissions alone.
+    candidates.append((HOME.absolute(), "ssh/mux", "%C", 0o022))
+    for root, subdir, name, forbidden in candidates:
+        directory = root / subdir
+        path = str(directory / name)
+        # OpenSSH expands %C to 40 hex digits and binds a temporary .<16 random
+        # characters> before linking the socket. Linux sun_path includes the NUL.
+        if len(os.fsencode(path.removesuffix("%C"))) + 40 + 17 >= 108:
+            continue
+        # -o parses ssh_config syntax and expands tokens and environment variables.
+        if not root.is_absolute() or re.search(r"""[\s"'\\%$#]""", str(root)):
+            continue
+        try:
+            if not _owned_directory(root, forbidden):
+                continue
+            if directory.parent != root:
+                directory.parent.mkdir(mode=0o700, exist_ok=True)
+                if not _owned_directory(directory.parent, 0o022):
+                    continue
+            directory.mkdir(mode=0o700, exist_ok=True)
+            if _owned_directory(directory, 0o077):
+                return path
+        except OSError:
+            continue
+    return None
+
+
+def _ssh_options() -> list[str]:
+    # A click by name takes several commands; a new connection costs ~0.2 s.
+    path = control_path()
+    if path is None:
+        return [*_SSH_OPTS, "-o", "ControlPath=none", "-o", "ControlMaster=no", "-o", "ControlPersist=no"]
+    return [*_SSH_OPTS, "-o", f"ControlPath={path}", "-o", "ControlMaster=auto", "-o", "ControlPersist=60"]
+
+
 def ssh_argv(port: int, user: str, tty: bool = False) -> list[str]:
-    (HOME / "ssh").mkdir(exist_ok=True)
-    return ["ssh", *_SSH_OPTS, *(["-t"] if tty else []), "-p", str(port), f"{user}@127.0.0.1"]
+    return ["ssh", *_ssh_options(), *(["-t"] if tty else []), "-p", str(port), f"{user}@127.0.0.1"]
 
 
 def remote_command(argv: list[str], gui: bool = False, wait: bool = False,
@@ -311,6 +361,14 @@ def _why(r: subprocess.CompletedProcess | None) -> str:
     return said[-1][-200:] if said else f"exit {r.returncode}"
 
 
+def _check_socket(r: subprocess.CompletedProcess, port: int) -> None:
+    # Waiting for the guest to boot cannot fix a local socket error.
+    if _ssh_failure(r, port) == "ssh_control_path":
+        line = r.stderr.decode(errors="replace").strip().splitlines()[-1]
+        raise NoConnection(f"local SSH control socket: {line}; check XDG_RUNTIME_DIR and DESK_HOME",
+                           "ssh_control_path")
+
+
 def wait_ssh(port: int, user: str, timeout: float = 180) -> None:
     deadline = time.monotonic() + timeout
     last = None
@@ -318,6 +376,7 @@ def wait_ssh(port: int, user: str, timeout: float = 180) -> None:
         try:
             # `exit 0` means the same in POSIX shells and in PowerShell (Windows guests).
             last = ssh_run(port, user, "exit 0", capture=True, timeout=15)
+            _check_socket(last, port)
             if last.returncode == 0:
                 return
         except subprocess.TimeoutExpired:
@@ -334,6 +393,7 @@ def wait_ready(port: int, user: str, ready: str, timeout: float = 300) -> None:
         # the banner; a timeout there just means "not yet".
         try:
             last = ssh_run(port, user, ready, capture=True, timeout=20)
+            _check_socket(last, port)
             if last.returncode == 0:
                 return
         except subprocess.TimeoutExpired:
@@ -353,9 +413,8 @@ COPY_TIMEOUT = 600.0
 
 def scp(port: int, src: str, dst: str, timeout: float | None = COPY_TIMEOUT) -> int:
     """scp's exit code; 124 when it was stopped after `timeout` seconds (None: no limit)."""
-    (HOME / "ssh").mkdir(exist_ok=True)
     try:
-        return subprocess.run(["scp", *_SSH_OPTS, "-r", "-P", str(port), src, dst], timeout=timeout).returncode
+        return subprocess.run(["scp", *_ssh_options(), "-r", "-P", str(port), src, dst], timeout=timeout).returncode
     except subprocess.TimeoutExpired:
         return 124
 
@@ -460,6 +519,8 @@ def reboot(port: int, spec, timeout: float = 300, command: str | None = None) ->
                 break
             unavailable = send_error
         except NoConnection as e:
+            if e.reason == "ssh_control_path":
+                raise
             unavailable = e
         except DeskError:
             unavailable = send_error
@@ -476,7 +537,9 @@ def wait_session_gone(port: int, user: str, ready: str, timeout: float = 60) -> 
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            if ssh_run(port, user, ready, capture=True, timeout=20).returncode != 0:
+            result = ssh_run(port, user, ready, capture=True, timeout=20)
+            _check_socket(result, port)
+            if result.returncode != 0:
                 return
         except subprocess.TimeoutExpired:
             return  # SSH no longer answering: the session (and machine) is going down

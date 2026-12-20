@@ -192,7 +192,7 @@ Issues are welcome: a bug report with the command, its output, `desk --version` 
 `desk doctor` says. Open an issue before a pull request, so the change is agreed on first.
 
 ```bash
-/usr/bin/python3 -m unittest discover -s tests -t .   # unit tests, no VM (Python's libvirt bindings, ssh-keygen)
+/usr/bin/python3 -m unittest discover -s tests -t .   # unit tests, no VM (Python's libvirt bindings, ssh, ssh-keygen)
 ruff check desk scripts tests                         # lint, with the rules ruff.toml chooses
 mypy desk                                             # types, in the modules mypy.ini does not list yet
 bin/desk selftest fedora-44-gnome --reboot            # end to end in a real run, ~1 min

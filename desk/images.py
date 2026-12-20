@@ -718,8 +718,8 @@ def provision(spec: ImageSpec, port: int, relogin: bool = True) -> None:
             try:
                 guest.wait_ready(port, spec.user, spec.cmd(spec.ready), timeout=90 if attempt == 1 else 420)
                 break
-            except DeskError:
-                if attempt == 2:
+            except DeskError as e:
+                if attempt == 2 or (isinstance(e, guest.NoConnection) and e.reason == "ssh_control_path"):
                     raise
                 _log("session did not come back after relogin, restarting the display manager again")
 
@@ -753,7 +753,9 @@ def _boot_and_wait_ssh(dom, port: int, spec: ImageSpec, wd: Path, timeout: float
         try:
             guest.wait_ssh(port, spec.user, timeout=10)
             return True
-        except DeskError:
+        except DeskError as e:
+            if isinstance(e, guest.NoConnection) and e.reason == "ssh_control_path":
+                raise
             continue
     raise DeskError(f"SSH on port {port} not reachable after {timeout:.0f}s; last screen: {wd / 'last-boot.png'}")
 

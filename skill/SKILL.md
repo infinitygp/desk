@@ -96,7 +96,7 @@ the tree is empty or doubtful. Pixel coordinates are those of the screenshot, or
 | `desk usb ls`, `desk usb add VENDOR:PRODUCT\|BUS.DEVICE`, `desk usb rm ...`, `desk up IMAGE --usb ...` | Hand a host USB device to the guest ([system.md](system.md)) |
 | `desk up IMAGE --usbvfiod`, `desk usb add DEVICE --at PORTPATH [--hub ...]`, `desk usb rm at:PORTPATH`, `desk usb socket` | A USB controller where hubs and devices stand at port paths, and its hotplug socket for a process that serves emulated devices ([system.md](system.md)) |
 | `desk observe start PROVIDER`, `desk observe mark TEXT`, `desk observe stop`, `desk observe providers` | Record what a program does inside a Windows guest with its own tools (Process Monitor, ETW, pktmon, USBPcap, IPC listings, debugger servers); files copied, hashed and checked ([observe.md](observe.md)) |
-| `desk doctor` | What this host has: where desk keeps its files, which host tools are missing (with the command that installs them), which images are built |
+| `desk doctor` | What this host has: where desk keeps its files, whether SSH and SCP share connections (both also work without sharing), which host tools are missing (with the command that installs them), which images are built |
 
 Action commands (`click`, `type`, `key`, `scroll`, `action`, ...) accept `--shot` to screenshot
 once the screen settles. With one argument, `desk exec -- 'a && b | grep x'` goes through the

@@ -14,7 +14,7 @@ from functools import cache
 from pathlib import Path
 from typing import Callable
 
-from . import config, macos
+from . import config, guest, macos
 from .config import HOME, URI, DeskError, list_images, load_image, version
 
 
@@ -297,6 +297,12 @@ def run() -> bool:
     print(f"desk       {version()}")
     home_lines, home_problems = storage()
     print("\n".join(home_lines))
+    control = guest.control_path()
+    print(
+        f"SSH        sharing via {control}"
+        if control
+        else "SSH        separate connections (no short private socket path)"
+    )
     line, connection_problem = libvirt_connection()
     print(line)
     print(f"host       {family or 'neither Arch nor Fedora: package names below are theirs'}")
