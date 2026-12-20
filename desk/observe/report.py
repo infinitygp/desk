@@ -24,6 +24,63 @@ def _mib(n) -> str:
     return f"{(n or 0) / 2**20:.1f} MiB"
 
 
+def _procmon_log(s: Session, folder: Path) -> None:
+    """A CSV alone cannot stand in for the native log, even on the first GC."""
+    logs = [a for a in s.artifacts if a["name"].lower().endswith(".pml")]
+    if s.complete and (len(logs) != 1 or not logs[0].get("path")):
+        raise OSError("expected one transferred ProcMon PML in artifacts")
+    names = set()
+    for a in s.artifacts:
+        if not a.get("path"):
+            continue
+        name = a["name"]
+        path = folder / name
+        if (
+            name in names
+            or Path(a["path"]) != path
+            or folder.is_symlink()
+            or path.is_symlink()
+        ):
+            raise OSError(f"{name}: expected a unique file at {path}, got {a['path']}")
+        names.add(name)
+    if s.complete:
+        for path in folder.iterdir():
+            if path.suffix.lower() in (".pml", ".csv") and path.name not in names:
+                raise OSError(f"{path} is missing from artifacts")
+
+
+def _check_file(a: dict, path: Path) -> None:
+    """Check the bytes kept, not just agreement between two possibly stale paths."""
+    if a.get("transferred") is not True or (
+        a["name"].lower().endswith(".pml") and a.get("verified") is not True
+    ):
+        raise OSError(f"{a['name']}: transfer not verified")
+    if path.is_symlink() or not path.is_file():
+        raise OSError(f"{path} is not a regular file")
+    size = path.stat().st_size
+    if not size or any(a.get(key, size) != size for key in ("bytes", "guest_bytes")):
+        raise OSError(f"{path}: size does not match the recorded transfer")
+    digest = sha256(path)
+    if digest != a.get("guest_sha256") or digest != a.get("sha256"):
+        raise OSError(f"{path}: SHA-256 does not match the recorded transfer")
+
+
+def check_receipts(run, sessions: list[Session], errors: list[str]) -> None:
+    store = Store(run)
+    for s in sessions:
+        if s.provider != "procmon" or s.state != "stopped" or not s.complete:
+            continue
+        try:
+            _procmon_log(s, store.files(s.id))
+            for a in s.artifacts:
+                if a.get("path"):
+                    _check_file(a, Path(a["path"]))
+        except OSError as e:
+            errors.append(
+                f"cannot verify observation {store.dir}/sessions/{s.id}.json: {e}"
+            )
+
+
 def _matches(src: Path, dest: Path) -> bool:
     if dest.is_symlink() or not dest.is_file():
         return False
@@ -138,6 +195,43 @@ def where(t: float, events: list[dict]) -> dict:
     return out
 
 
+def _report_files(run, s: Session, out: Path, metrics, copy_errors) -> None:
+    """Only the in-memory report session changes; keep the original receipt for recovery."""
+    problems = []
+    procmon = s.provider == "procmon"
+    if procmon:
+        try:
+            _procmon_log(s, Store(run).files(s.id))
+        except OSError as e:
+            problems.append(str(e))
+    invalid = bool(problems)
+    for a in s.artifacts:
+        a["report_path"] = None
+        if invalid or not a.get("path"):
+            a["verified"] = False
+            continue
+        rel = Path("observe") / s.id / a["name"]
+        try:
+            _keep(Path(a["path"]), out / rel)
+            if procmon and (s.complete or a.get("verified")):
+                _check_file(a, out / rel)
+            a["report_path"] = str(rel)
+        except OSError as e:
+            if copy_errors is None and not procmon:
+                raise
+            if copy_errors is not None:
+                copy_errors[out / rel] = str(e)
+            problems.append(f"missing from report: {rel}: {e}")
+            a.update(verified=False, detail=str(e))
+    if problems:
+        if metrics:
+            metrics.observation_copy_errors.extend(problems)
+            if invalid:
+                metrics.missing["observation_metadata"] += 1
+        s.complete = False
+        s.error = "; ".join(filter(None, [s.error, *problems]))
+
+
 def section(
     run, out: Path, events: list[dict], tz=None, *, metrics=None, copy_errors=None
 ) -> list[str]:
@@ -163,6 +257,7 @@ def section(
             elif not s.complete:
                 metrics.missing["observation"] += 1
         p = PROVIDERS.get(s.provider)
+        _report_files(run, s, out, metrics, copy_errors)
         record = asdict(s)
         state = s.state + (", complete" if s.complete else ", NOT complete" if s.complete is False else "")
         md.append(f"### {s.name()}: {s.provider} ({p.title if p else 'unknown provider'})")
@@ -206,26 +301,8 @@ def section(
                       + (f"; {', '.join(also)}" if also else "")
                       + ("" if m.get("event") else "; no ETW marker event"))
         record["markers"] = marks
-        record["artifacts"] = []
         for a in s.artifacts:
-            rel = None
-            if a.get("path"):
-                rel = Path("observe") / s.id / a["name"]
-                try:
-                    _keep(Path(a["path"]), out / rel)
-                except OSError as e:
-                    if copy_errors is None:
-                        raise
-                    copy_errors[out / rel] = str(e)
-                    if metrics:
-                        metrics.observation_copy_errors.append(
-                            f"missing from report: {rel}: {e}"
-                        )
-                    md.append(
-                        f"- missing from report: {a['name']} ([copy errors](copy-errors.txt))"
-                    )
-                    rel = None
-            record["artifacts"].append({**a, "report_path": str(rel) if rel else None})
+            rel = a["report_path"]
             if (
                 metrics
                 and a.get("required", True)
@@ -260,6 +337,8 @@ def timeline(ev: dict) -> str | None:
     if what == "start":
         return f"observation {ev['session']} started ({ev.get('provider')})"
     if what == "stop":
+        if ev.get("provider") == "procmon" and ev.get("complete"):
+            return f"observation {ev['session']} stopped (procmon): see Observation for file checks"
         return (f"observation {ev['session']} stopped ({ev.get('provider')}): "
                 + ("complete" if ev.get("complete") else "NOT complete"))
     if what == "restore":

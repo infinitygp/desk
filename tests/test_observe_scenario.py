@@ -365,6 +365,39 @@ class Teardown(unittest.TestCase):
         down.assert_called_once_with(run, keep=False)
         self.assertTrue(Store(run).find("s1").complete)
 
+    def test_refused_terminate_with_null_artifacts_keeps_the_guest_disk(self):
+        run = FakeRun(tmpdir(self))
+        guest = guest_with_procmon()
+        host = FakeHost(run)
+        session = observe.start(
+            run, "procmon", options={"exe": PROCMON}, guest=guest, host=host
+        )
+        with Store(run).edit(session.id) as current:
+            current.artifacts = None
+        tool = guest.tools["procmon64.exe"]
+        guest.tools["procmon64.exe"] = lambda f, argv: (
+            {"rc": 1} if "/Terminate" in argv else tool(f, argv)
+        )
+
+        def shutdown(run, keep):
+            self.assertTrue(keep)
+            self.assertIn("/Terminate", str(guest.execs("Procmon64.exe")))
+            self.assertIn(session.tool["pml"], guest.disk)
+            run.live = False
+
+        with (
+            mock.patch("desk.observe.guest_for", return_value=guest),
+            mock.patch("desk.runs.state_lock", return_value=nullcontext()),
+            mock.patch("desk.runs.down", side_effect=shutdown),
+            mock.patch("sys.stderr"),
+            self.assertRaises(DeskError) as raised,
+        ):
+            evidence.finish(run, report=False)
+        self.assertFalse(run.live)
+        for text in ("exit 1", "s1", "disk.qcow2", f"desk down {run.id} --recovered"):
+            self.assertIn(text, str(raised.exception))
+        self.assertTrue(observe.needs_recovery(run))
+
     def test_interrupted_transfer_stops_the_vm_and_keeps_the_partial_file(self):
         run = FakeRun(tmpdir(self))
         guest = guest_with_procmon()

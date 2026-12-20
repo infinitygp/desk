@@ -108,6 +108,9 @@ run (exit 130). A copy error at teardown also keeps the run (`desk down` exits 2
 Even for a complete session, use the original trace, not a short file in the report.
 If `desk gc` or `desk ls` names a damaged session file and field, save the original
 file with the trace before any repair. A repair does not clear a recovery marker.
+For ProcMon, save the PML even if the session omits it or names a CSV instead.
+If GC names a damaged `run.json`, save the whole directory and restore that file
+from the same run before using `desk down`.
 Look for `needs_recovery: true` in `desk ls --json`. Save `observe/` from
 the listed directory, including `sessions/*.json` and partial files that may be missing
 from the report. Compare SHA-256 with `guest_sha256`; matching files alone do not make a

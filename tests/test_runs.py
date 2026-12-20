@@ -219,6 +219,136 @@ class Gc(unittest.TestCase):
         store.save(session)
         return path
 
+    def procmon(self, run, csv=True):
+        store = Store(run)
+        session = Session(
+            "s1", "procmon", run.id, run.created, state="stopped", complete=True
+        )
+        store.files("s1").mkdir(parents=True)
+        for suffix, data in (("pml", b"full trace"), ("csv", b"csv export")):
+            if suffix == "csv" and not csv:
+                continue
+            path = store.files("s1") / f"procmon.{suffix}"
+            path.write_bytes(data)
+            digest = sha256(data).hexdigest()
+            session.artifacts.append(
+                dict(
+                    name=path.name,
+                    path=str(path),
+                    required=suffix == "pml",
+                    sha256=digest,
+                    guest_sha256=digest,
+                    bytes=len(data),
+                    guest_bytes=len(data),
+                    transferred=True,
+                    verified=True,
+                )
+            )
+        store.save(session)
+        run.log_event(
+            observe="stop",
+            session="s1",
+            provider="procmon",
+            complete=True,
+            artifacts=[a["name"] for a in session.artifacts],
+        )
+        return session
+
+    def test_first_gc_requires_the_pml_in_its_own_place(self):
+        for damage in ("omitted", "empty", "redirected", "unverified", "stale"):
+            with (
+                self.subTest(damage=damage),
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err,
+            ):
+                run = self.run_idle_for(damage, 3)
+                session = self.procmon(run)
+                pml, csv = session.artifacts
+                trace = Path(pml["path"])
+                if damage == "omitted":
+                    session.artifacts.remove(pml)
+                elif damage == "empty":
+                    session.artifacts.clear()
+                elif damage == "redirected":
+                    pml["path"] = csv["path"]
+                elif damage == "unverified":
+                    pml["verified"] = False
+                else:
+                    pml["guest_sha256"] = csv["sha256"]
+                Store(run).save(session)
+                self.assertEqual(runs.gc_idle(False), [])
+                self.assertIn("s1.json", err.getvalue())
+                self.assertIn(f"desk down {damage} --recovered", err.getvalue())
+                self.assertEqual(sha256(trace.read_bytes()).hexdigest(), pml["sha256"])
+                self.assertFalse((evidence.REPORTS / damage).exists())
+                evidence.recovered(run)
+
+    def test_first_gc_keeps_verified_files_with_or_without_csv(self):
+        for csv in (False, True):
+            run = self.run_idle_for(f"trace-{csv}", 3)
+            self.procmon(run, csv)
+            self.assertEqual(len(runs.gc_idle(False)), 1)
+            self.assertFalse(run.dir.exists())
+            out = evidence.REPORTS / run.id
+            session = json.loads((out / "observe.json").read_text())["sessions"][0]
+            self.assertTrue(session["complete"])
+            self.assertEqual(len(session["artifacts"]), 1 + csv)
+            for a in session["artifacts"]:
+                self.assertTrue(a["verified"])
+                self.assertEqual(
+                    sha256((out / a["report_path"]).read_bytes()).hexdigest(),
+                    a["guest_sha256"],
+                )
+
+    def test_an_unrecognized_csv_format_does_not_invalidate_an_intact_log(self):
+        run = self.run_idle_for("optional", 3)
+        session = self.procmon(run)
+        session.artifacts[1]["verified"] = False
+        Store(run).save(session)
+        self.assertEqual(len(runs.gc_idle(False)), 1)
+        out = evidence.REPORTS / run.id
+        result = json.loads((out / "observe.json").read_text())["sessions"][0]
+        self.assertTrue(result["complete"])
+        self.assertFalse(result["artifacts"][1]["verified"])
+        self.assertEqual(
+            (out / result["artifacts"][1]["report_path"]).read_bytes(), b"csv export"
+        )
+
+    def test_same_size_substitution_is_not_a_verified_report(self):
+        for stage in ("source", "incomplete", "report"):
+            with self.subTest(stage=stage):
+                run = self.run_idle_for(stage, 3)
+                pml, csv = self.procmon(run).artifacts
+                if stage != "report":
+                    if stage == "incomplete":
+                        with Store(run).edit("s1") as session:
+                            session.complete = False
+                    Path(pml["path"]).write_bytes(Path(csv["path"]).read_bytes())
+                    self.assertTrue(observe.needs_recovery(run))
+                    out = evidence.collect(run)
+                else:
+
+                    def replace(src, dest):
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_bytes(b"csv export")
+
+                    with (
+                        mock.patch("desk.observe.report._keep", replace),
+                        mock.patch("sys.stderr"),
+                    ):
+                        self.assertEqual(runs.gc_idle(False), [])
+                    out = evidence.REPORTS / run.id
+                    self.assertEqual(Path(pml["path"]).read_bytes(), b"full trace")
+                session = json.loads((out / "observe.json").read_text())["sessions"][0]
+                self.assertFalse(session["complete"])
+                self.assertFalse(session["artifacts"][0]["verified"])
+                self.assertIsNone(session["artifacts"][0]["report_path"])
+                md = (out / "report.md").read_text()
+                self.assertNotIn("stopped, complete", md)
+                self.assertNotIn("(procmon): complete", md)
+                self.assertIn("SHA-256", md)
+                self.assertFalse(evidence.reported(run))
+                evidence.recovered(run)
+
     def test_damaged_trace_does_not_block_idle_cleanup_or_report_retention(self):
         run = self.run_idle_for("damaged", 3)
         broken = self.run_idle_for("broken", 3)

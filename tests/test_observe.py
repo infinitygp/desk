@@ -530,6 +530,24 @@ class ProcMonLife(unittest.TestCase):
         self.assertIn("differs from the guest's file", problems[0])
         self.assertIn("C:\\desk\\observe\\r1-s2\\procmon.pml", self.guest.disk)
 
+    def test_a_guest_hash_failure_keeps_the_original_even_if_the_copy_looks_whole(self):
+        started = self.start()
+        files = self.guest.op_files
+
+        def no_digest(paths, hash=False):
+            entries = files(paths, hash=False)
+            if hash:
+                entries[started.tool["pml"]]["hash_error"] = "read denied"
+            return entries
+
+        self.guest.pull_hook = lambda remote, data: data[:-1] + b"X"
+        with mock.patch.object(self.guest, "op_files", no_digest):
+            session, problems = self.stop()
+        self.assertIn("no guest SHA-256: read denied", problems[0])
+        self.assertFalse(session.complete)
+        self.assertFalse(session.artifacts[0]["verified"])
+        self.assertEqual(self.guest.disk[started.tool["pml"]], pml_bytes(3))
+
     def test_a_log_that_was_never_made_is_missing(self):
         self.start()
         del self.guest.disk["C:\\desk\\observe\\r1-s1\\procmon.pml"]

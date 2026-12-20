@@ -101,6 +101,13 @@ If a session file is damaged, `desk gc` and `desk ls` name the file and the prob
 (for example, `artifacts[0].name` is missing). The run needs recovery even if the
 session says `complete`. Cleanup and report retention continue for other runs.
 
+For ProcMon the PML is required; the CSV is an optional export. Before cleanup desk
+checks the file list against the session directory and compares the files with the
+recorded sizes and SHA-256 from the transfer and the guest. The report checks its own
+copies, even hard links. A failed check leaves the original session for recovery.
+If `run.json` itself is unreadable, GC keeps that directory and its reports. Save the
+directory before restoring `run.json` from a good copy of that same run.
+
 1. Copy `runs/ID/observe/` outside desk's home, including `sessions/*.json` and each `sN/`
    directory. Check the files against `guest_sha256` where recorded. A partial file may not
    appear in the report. Keep the report and `log.jsonl` for context.

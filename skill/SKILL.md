@@ -267,7 +267,8 @@ log with no `ok`; it does not count as checked.
 
 If `desk ls` says **incomplete observation** (`needs_recovery` in JSON), the VM is stopped.
 Even a complete capture can need recovery if its session file is damaged or its trace
-could not be copied to the report. `desk gc` names the damaged entry and cleans up other runs.
+could not be copied to the report. A CSV cannot replace a missing or unverified ProcMon PML.
+`desk gc` names the damaged entry and cleans up other runs.
 The run and its reports stay through `desk gc` and `desk up`. [Recover the files](observe.md#recovery)
 before using `desk down ID --recovered` to delete the run.
 

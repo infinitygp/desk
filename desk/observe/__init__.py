@@ -694,6 +694,14 @@ def _collect(guest: Guest, store: Store, s: Session, p: Provider, arts: list[Art
         rec["path"] = str(local)
         rec["bytes"] = local.stat().st_size
         rec["sha256"] = sha256(local)
+        if s.provider == "procmon" and not info.get("sha256"):
+            rec["detail"] = (
+                f"no guest SHA-256: {info.get('hash_error') or 'not supplied'}"
+            )
+            problems.append(
+                f"{a.name}: {rec['detail']}; it stays in the guest at {a.guest_path}"
+            )
+            continue
         if info.get("sha256") and rec["sha256"] != info["sha256"]:
             rec["detail"] = "the copy differs from the guest's file (SHA-256)"
             problems.append(f"{a.name}: the copy differs from the guest's file; it stays in the guest at "
@@ -718,7 +726,7 @@ def needs_recovery(run, errors: list[str] | None = None) -> bool:
     """On a stopped VM even an open session can only be recovered offline. Older runs have
     no marker, and a full disk may have prevented writing one."""
     from ..evidence import REPORTS
-    from .report import uncopied
+    from .report import check_receipts, uncopied
 
     try:
         marked = (run.dir / ".observation-recovery").exists()
@@ -726,6 +734,7 @@ def needs_recovery(run, errors: list[str] | None = None) -> bool:
             return True
         damaged: list[str] = []
         sessions = Store(run).all(damaged)
+        check_receipts(run, sessions, damaged)
         if errors is not None:
             errors.extend(damaged)
         return (
@@ -741,9 +750,12 @@ def needs_recovery(run, errors: list[str] | None = None) -> bool:
 def collect_all(run, reason: str, guest: Guest | None = None, host: Host | None = None) -> list[str]:
     """Stop and collect sessions before teardown. Return every integrity/storage failure so the
     caller can stop the VM, retain its disk and report a desk failure rather than product success."""
+    from .report import check_receipts
+
     try:
         warnings: list[str] = []
         sessions = Store(run).all(warnings, collecting=True)
+        check_receipts(run, sessions, warnings)
         warnings.extend(f"observation {s.name()} ({s.provider}): {s.error or 'not complete'}"
                         for s in sessions if s.state in ("stopped", "failed") and not _finished(s))
         open_ = [s for s in sessions if s.state in COLLECTABLE or s.state in ("starting", "stopping")]
