@@ -635,9 +635,7 @@ def _copy_artifacts(run, spec, files: list[Path]) -> None:
     )
     f = files[0]
     try:
-        r = guest.ssh_run(
-            run.ssh_port, run.user, spec.cmd(mkdir), capture=True, timeout=60
-        )
+        r = guest.ssh_check(run.ssh_port, run.user, spec.cmd(mkdir), f"copying {f.name} to {dest}", timeout=60)
         if r.returncode:
             raise NotDone(
                 f"copying {f.name}: could not create {dest} (exit {r.returncode}): {tail(r.stderr.decode(errors='replace'))}"
@@ -691,8 +689,14 @@ def _shell(run, spec, step: dict, as_root: bool, capture=None) -> str:
     def once(attempt: float) -> tuple[subprocess.CompletedProcess, bool]:
         # Stopped in the guest when its time is up, as `desk exec` does: one that hangs would
         # otherwise go on running there under the steps that follow.
-        return guest.ssh_run(run.ssh_port, user, guest.command(spec, [command], limit=attempt), capture=True,
-                             timeout=attempt + 30), False
+        return guest.ssh_run(
+            run.ssh_port,
+            user,
+            guest.command(spec, [command], limit=attempt),
+            capture=True,
+            timeout=attempt + 30,
+            track_start=spec.family,
+        ), False
 
     return _checked_command(
         step,
@@ -762,9 +766,14 @@ def _gui_waited(run, spec, step: dict, argv: list[str], env: dict[str, str], cap
             stopped = bool(reply.get("timeout"))
             return subprocess.CompletedProcess([], 124 if stopped else int(reply.get("code", 1)), out, err), stopped
         # systemd stops it (RuntimeMaxSec) when its time is up.
-        return guest.ssh_run(run.ssh_port, run.user,
-                             guest.remote_command(argv, gui=True, wait=True, env=env, limit=attempt),
-                             capture=True, timeout=attempt + 30), False
+        return guest.ssh_run(
+            run.ssh_port,
+            run.user,
+            guest.remote_command(argv, gui=True, wait=True, env=env, limit=attempt),
+            capture=True,
+            timeout=attempt + 30,
+            track_start=spec.family,
+        ), False
 
     lost = (
         None

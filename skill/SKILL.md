@@ -374,8 +374,12 @@ or in `dir`, relative to the scenario file: `dir = "../.."` for one project of a
 several), copies the newest file matching each `artifacts` pattern (relative to the same place)
 to `/tmp/desk/` in the guest, starts a run of `image`, executes the steps in order and stops at
 the first failure with a screenshot. Exit code 0 or 1, and 2 when a step lost SSH to the guest (a
-step that reboots it with a command says `rc = 255` for the disconnect; a refused connection,
-failed handshake, banner timeout or rejected authentication still exits 2), could not get an
+step that reboots it with a command says `rc = 255` for the disconnect **after start**;
+a bad ControlPath, refused connection, failed handshake, banner timeout, rejected
+authentication, session or command still exits 2). A lost SSH connection during `reboot`,
+`clock`, `win` or `display` also means `NOT CHECKED` (`guest_unavailable` and `reason`
+in the step). A `reboot` step waits through the disconnect for a new boot ID and a
+ready guest. Exit 2 also applies when desk could not get an
 answer from a busy or unreachable Windows in-session agent or could not
 read the accessibility tree for as long as it waited (`expect`, `expect_absent`, `click`); after a
 lost SSH the message says whether the VM still runs and what the host had (free disk, memory, swap, other

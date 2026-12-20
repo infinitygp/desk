@@ -29,7 +29,7 @@ class NotApplied(NotDone):
 
 
 def _ps(run, spec, script: str) -> str:
-    r = guest.ssh_run(run.ssh_port, spec.root_user, spec.cmd(script), capture=True, timeout=120)
+    r = guest.ssh_check(run.ssh_port, spec.root_user, spec.cmd(script), "changing Windows settings", timeout=120)
     if r.returncode != 0:
         raise DeskError(r.stderr.decode(errors="replace").strip() or f"exit {r.returncode}")
     return r.stdout.decode(errors="replace").strip()

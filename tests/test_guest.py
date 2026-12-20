@@ -59,6 +59,30 @@ class SshsOwnFailure(unittest.TestCase):
         ok = subprocess.CompletedProcess([], 0, b"done\n", b"")
         self.assertEqual(self.run_ssh(self.RESET, ok), (ok, 2))
 
+    def test_nested_ssh_runs_once_and_keeps_its_own_exit_code(self):
+        # Run the actual shell prefix and a program that prints exactly ssh's diagnostic.
+        for error in (self.RESET.stderr, b"client_loop: send disconnect: Broken pipe\n"):
+            with (
+                self.subTest(error=error),
+                mock.patch("desk.guest.ssh_argv", return_value=["sh", "-c"]) as ssh,
+                mock.patch("desk.guest.time.sleep"),
+            ):
+                r = guest.ssh_run(2222, "tester", "cat >&2; exit 255", input=error, capture=True, track_start="linux")
+                guest.lost(r, 2222, "tester", "nested")
+            ssh.assert_called_once()
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (255, b"", error))
+
+    def test_login_output_is_not_evidence_a_command_started(self):
+        refusal = subprocess.CompletedProcess([], 255, b"welcome\n", b"exec request failed on channel 0\n")
+        with (
+            mock.patch("desk.guest.ssh_argv", return_value=["ssh"]),
+            mock.patch("desk.guest.subprocess.run", return_value=refusal),
+        ):
+            r = guest.ssh_run(2222, "tester", "reboot", capture=True, track_start="linux")
+        with self.assertRaises(guest.NoConnection) as refused:
+            guest.lost(r, 2222, "tester", "reboot", allow_disconnect=True)
+        self.assertEqual(refused.exception.reason, "ssh_session")
+
     def test_a_handshake_that_keeps_failing_is_tried_three_times(self):
         self.assertEqual(self.run_ssh(self.RESET, self.RESET, self.RESET), (self.RESET, 3))
 
@@ -135,6 +159,24 @@ class Waits(unittest.TestCase):
         message = self.failing(guest.wait_ready, lambda *a, **k: not_yet, "systemctl --user is-active x")
         self.assertIn("the check still exits 3", message)
         self.assertIn("systemctl --user is-active x", message)
+
+    def test_reboot_reports_the_last_unanswered_boot_probe(self):
+        spec = SimpleNamespace(
+            family="openwrt", user="root", root_user="root", cmd=str, ready="ready", boot_id="boot", reboot="reboot"
+        )
+        answers = [
+            subprocess.CompletedProcess([], 0, b"old", b""),
+            subprocess.CompletedProcess([], 0, b"", b""),
+            subprocess.CompletedProcess([], 255, b"", b"root@127.0.0.1: Permission denied (publickey).\n"),
+        ]
+        with (
+            mock.patch("desk.guest.ssh_run", side_effect=answers),
+            mock.patch("desk.guest.time.sleep"),
+            mock.patch("desk.guest.time.monotonic", side_effect=[0, 0, 10]),
+            self.assertRaises(guest.NoConnection) as refused,
+        ):
+            guest.reboot(2222, spec, timeout=10)
+        self.assertEqual(refused.exception.reason, "ssh_authentication")
 
 
 class SetTime(unittest.TestCase):

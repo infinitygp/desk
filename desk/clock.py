@@ -49,7 +49,7 @@ def _sync(run, on: bool) -> None:
                    else "/etc/init.d/sysntpd stop; /etc/init.d/sysntpd disable")
     else:
         command = f"timedatectl set-ntp {'true' if on else 'false'}"
-    r = guest.ssh_run(run.ssh_port, spec.root_user, command, capture=True, timeout=60)
+    r = guest.ssh_check(run.ssh_port, spec.root_user, command, "switching the guest's time sync", timeout=60)
     if r.returncode != 0:
         raise DeskError(f"cannot switch the guest's time sync: {r.stderr.decode(errors='replace').strip()}")
 
@@ -142,17 +142,26 @@ WINDOWS_TASKS = "Get-ScheduledTask | Where-Object State -eq Running | ForEach-Ob
 
 
 def _lines(run, spec, script: str, cursor: str = "") -> set[str]:
-    if spec.family == "windows":
-        r = guest.ssh_run(run.ssh_port, spec.root_user, spec.cmd(script), capture=True, timeout=60)
-    else:
-        r = guest.ssh_run(run.ssh_port, spec.root_user, f"C={shlex.quote(cursor)} bash -s",
-                          input=script.replace("{user}", run.user).encode(), capture=True, timeout=60)
-    guest.connected(r, "asking the guest what is running")
+    windows = spec.family == "windows"
+    r = guest.ssh_check(
+        run.ssh_port,
+        spec.root_user,
+        spec.cmd(script) if windows else f"C={shlex.quote(cursor)} bash -s",
+        "asking the guest what is running",
+        timeout=60,
+        input=None if windows else script.replace("{user}", run.user).encode(),
+    )
     return {ln.strip() for ln in r.stdout.decode(errors="replace").splitlines() if ln.strip()}
 
 
 def _cursor(run, spec) -> str:
-    r = guest.ssh_run(run.ssh_port, spec.root_user, "journalctl -n 0 --show-cursor -q", capture=True, timeout=60)
+    r = guest.ssh_check(
+        run.ssh_port,
+        spec.root_user,
+        "journalctl -n 0 --show-cursor -q",
+        "reading the guest's journal position",
+        timeout=60,
+    )
     out = r.stdout.decode(errors="replace").strip()
     if not out.startswith("-- cursor: "):
         raise DeskError(f"cannot read the guest's journal position: {out or r.stderr.decode(errors='replace')}")

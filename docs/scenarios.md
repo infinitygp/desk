@@ -81,17 +81,25 @@ since a full disk that ends QEMU shows in the step only as "Connection refused".
 
 How a lost connection is told from a command's own exit code 255, and what is sent again:
 
+- For `exec`, `root`, waited GUI commands over SSH and the reboot command, the
+  login shell writes a short prefix before running the command and a suffix
+  for a program that exits 255. Desk removes both from stdout. A nested ssh
+  can print exactly the same errors as desk's own ssh; after the prefix,
+  these errors cannot trigger a transport retry.
 - Desk reads ssh's last diagnostic at `LogLevel=ERROR`. For a disconnect after too
   many authentication failures the reason precedes `Disconnected from` for the same peer.
-- When ssh prints nothing (a closed connection is logged at INFO), it is told by `exit 0`
-  failing too.
+- For commands without these markers, when ssh prints nothing (a closed
+  connection is logged at INFO), it is told by `exit 0` failing too.
 - Desk retries a handshake reset. A peerless `kex_exchange_identification` after
   other stderr output is not enough to retry: a guest command may already have run.
 - A lone banner exchange timeout counts as a failed handshake, but names no peer.
   Desk does not resend the command on that evidence: it could have run ssh itself.
 - `rc = 255` accepts a guest exit of 255 or a disconnect during a command such
-  as a reboot. It does not accept a refused connection, a failed handshake after
-  retries or rejected authentication. These stop the scenario before a result.
+  as a reboot. Failures before the command starts, including a bad control
+  socket path, a refused session or a rejected exec request, are `NOT CHECKED`.
+  A `reboot` step also requires a different boot ID and a ready guest. SSH may
+  go away while waiting for them; if it is still gone at the deadline the step
+  is `NOT CHECKED`, as it is when SSH refuses the initial boot ID or reboot.
 
 ## Host steps
 
@@ -279,7 +287,8 @@ otherwise null. `setup_stage` names the operation that failed (for example
 `artifact_copy`), even for a scenario with no steps. Each step has its number,
 `kind`, `outcome` (including `skipped`) and `guest_unavailable` (lost SSH or
 unavailable session agent). When known, `reason` distinguishes
-`ssh_connection_refused`, `ssh_handshake`, `ssh_negotiation`, `ssh_authentication`, `ssh_disconnect`,
+`ssh_control_path`, `ssh_connection_refused`, `ssh_handshake`, `ssh_negotiation`,
+`ssh_authentication`, `ssh_session` (opening the session or starting the command), `ssh_disconnect`,
 `ssh_unavailable`, `agent_busy` and `agent_gone`. The full diagnostic stays in
 `log.jsonl` and `report.md`. An interrupted step supplies time,
 not a retained result. `typing` counts passing inputs by `readback`, `indirect`,

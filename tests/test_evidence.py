@@ -668,12 +668,18 @@ confirms_type = 6
 
     def test_ssh_failures_before_reboot_are_not_expected_disconnects(self):
         for diagnostic, reason, calls in (
-            (
-                "ssh: connect to host 127.0.0.1 port 2222: Connection refused",
-                "ssh_connection_refused",
-                3,
-            ),
+            ("ssh: connect to host 127.0.0.1 port 2222: Connection refused", "ssh_connection_refused", 3),
             ("Connection timed out during banner exchange", "ssh_handshake", 1),
+            ("ControlPath too long ('/long/path' >= 108 bytes)", "ssh_control_path", 1),
+            ("channel 0: open failed: administratively prohibited: open failed", "ssh_session", 1),
+            ("exec request failed on channel 0", "ssh_session", 1),
+            ("mux_client_request_session: session request failed: Session open refused by peer", "ssh_session", 1),
+            (
+                "Received disconnect from 127.0.0.1 port 2222:14: No more authentication methods available\n"
+                "Disconnected from 127.0.0.1 port 2222",
+                "ssh_authentication",
+                1,
+            ),
             (
                 "Received disconnect from 127.0.0.1 port 2222:2: Too many authentication failures\n"
                 "Disconnected from 127.0.0.1 port 2222",
@@ -698,7 +704,7 @@ confirms_type = 6
             transport.run.return_value = subprocess.CompletedProcess(
                 [], 255, b"", refusal
             )
-            said = self.execute('[[step]]\nexec = "reboot"\nrc = 255\n', 2)
+            said = self.execute('[[step]]\nexec = "reboot"\nrc = 255\n[[step]]\nexec = "next"\n', 2)
         self.assertEqual(transport.run.call_count, calls)
         self.assertNotIn("PASS", said)
         (step,) = [ev for ev in self.events if "step" in ev]
@@ -718,6 +724,77 @@ confirms_type = 6
             (1, "not_checked", reason),
         )
         self.assertNotIn("reboot", str(self.summary))
+
+    def test_indirect_ssh_refusals_stop_the_scenario_and_reach_both_reports(self):
+        self.run.ssh_port = 2222
+        self.run.clock_offset = 0
+        self.run.resolution = []
+        self.run.displays = 1
+        linux = self.run.image
+        inhibitors = subprocess.CompletedProcess([], 0, b'{"data":[[]]}', b"")
+        boot = subprocess.CompletedProcess([], 0, b"before", b"")
+        refused = subprocess.CompletedProcess(
+            [], 255, b"", b"ssh: connect to host 127.0.0.1 port 2222: Connection refused\n"
+        )
+        denied = subprocess.CompletedProcess([], 255, b"", b"root@127.0.0.1: Permission denied (publickey).\n")
+        for image, step, answers, reason in (
+            (linux, "reboot = true", [inhibitors, refused], "ssh_connection_refused"),
+            (linux, "reboot = true", [inhibitors, boot, denied], "ssh_authentication"),
+            (linux, 'clock = "+1d"', [refused], "ssh_connection_refused"),
+            (linux, "display = {scale = 100}", [denied], "ssh_authentication"),
+            ("windows-11", 'win = "theme dark"', [denied], "ssh_authentication"),
+        ):
+            with (
+                self.subTest(step=step, reason=reason),
+                mock.patch("desk.guest.ssh_run", side_effect=answers),
+                mock.patch("desk.runs.host_state", return_value="VM running"),
+            ):
+                self.events.clear()
+                self.run.image = image
+                said = self.execute(f'[[step]]\n{step}\n[[step]]\nexec = "next"\n', 2, "--image", image)
+                self.assertIn("NOT CHECKED", said)
+                (event,) = [ev for ev in self.events if "step" in ev]
+                self.assertIn("result: NOT CHECKED", self.report())
+                self.assertEqual(self.summary["result"], "not_checked")
+                (saved,) = self.summary["attempts"][0]["steps"]
+                for data in (event, saved):
+                    self.assertTrue(data["guest_unavailable"])
+                    self.assertEqual((data["outcome"], data["reason"]), ("not_checked", reason))
+
+    def test_repeat_does_not_count_an_unreachable_clock_as_a_failure(self):
+        self.run.clock_offset = 0
+        denied = subprocess.CompletedProcess([], 255, b"", b"root@127.0.0.1: Permission denied (publickey).\n")
+        with (
+            mock.patch("desk.guest.ssh_run", return_value=denied),
+            mock.patch("desk.runs.host_state", return_value="VM running"),
+        ):
+            said = self.execute('[[step]]\nclock = "+1d"\n', 2, "--repeat", "2")
+        self.assertIn("0 of 2 runs counted, 2 not checked", said)
+        self.assertNotIn("FAILED", said)
+
+    def test_reboot_waits_out_a_disconnect_for_a_new_ready_boot(self):
+        from desk import guest
+
+        self.run.clock_offset = 0
+        answers = [
+            subprocess.CompletedProcess([], 0, b'{"data":[[]]}', b""),
+            subprocess.CompletedProcess([], 0, b"before", b""),
+            subprocess.CompletedProcess([], 255, guest._START.encode(), b"client_loop: send disconnect: Broken pipe\n"),
+            subprocess.CompletedProcess([], 255, b"", b"Connection refused\n"),
+            subprocess.CompletedProcess([], 0, b"before", b""),
+            subprocess.CompletedProcess([], 0, b"after", b""),
+            subprocess.CompletedProcess([], 1, b"", b""),
+            subprocess.CompletedProcess([], 0, b"", b""),
+        ]
+        with (
+            mock.patch("desk.guest.ssh_argv", return_value=["ssh"]),
+            mock.patch("desk.guest.subprocess") as transport,
+            mock.patch("desk.guest.time.sleep"),
+        ):
+            transport.run.side_effect = answers
+            self.execute("[[step]]\nreboot = true\n", 0)
+        self.assertEqual(transport.run.call_count, len(answers))
+        self.assertIn("result: passed", self.report())
 
     def test_guest_exit_and_reboot_disconnect_can_both_be_expected(self):
         answers = [

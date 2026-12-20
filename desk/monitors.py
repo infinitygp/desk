@@ -140,7 +140,7 @@ def _windows(run, spec: ImageSpec, resolution, scale, monitor):
             raise
         # The sign-in setting is desktop-wide; never use it for one of several monitors.
         dpi = round(96 * scale / 100)
-        r = guest.ssh_run(
+        r = guest.ssh_check(
             run.ssh_port,
             spec.root_user,
             spec.cmd(
@@ -148,7 +148,7 @@ def _windows(run, spec: ImageSpec, resolution, scale, monitor):
                 f"Set-ItemProperty $d -Name LogPixels -Value {dpi} -Type DWord; "
                 f"Set-ItemProperty $d -Name Win8DpiScaling -Value {0 if scale == 100 else 1} -Type DWord"
             ),
-            capture=True,
+            "setting the Windows sign-in scale",
             timeout=60,
         )
         if r.returncode != 0:
@@ -179,7 +179,7 @@ def _windows(run, spec: ImageSpec, resolution, scale, monitor):
 
 
 def _gnome_output(run, what: str) -> str:
-    r = guest.ssh_run(run.ssh_port, run.user, f"gdctl show {what}", capture=True, timeout=30)
+    r = guest.ssh_check(run.ssh_port, run.user, f"gdctl show {what}", "gdctl show", timeout=30)
     if r.returncode != 0:
         raise DeskError(f"gdctl show failed: {r.stderr.decode(errors='replace').strip()}")
     return r.stdout.decode()
@@ -219,7 +219,7 @@ def _gnome(run, resolution, scale) -> None:
             args += ["--mode", _gnome_mode(run, connector, resolution)]
         args += ["--scale", f"{(scale or run.scale or 100) / 100:g}"]
         args += ["--primary"] if i == 0 else ["--right-of", connectors[i - 1]]
-    r = guest.ssh_run(run.ssh_port, run.user, " ".join(args), capture=True, timeout=60)
+    r = guest.ssh_check(run.ssh_port, run.user, " ".join(args), "gdctl set", timeout=60)
     if r.returncode != 0:
         raise DeskError(f"gdctl refused the configuration: {r.stderr.decode(errors='replace').strip()}")
     time.sleep(1)
@@ -227,7 +227,7 @@ def _gnome(run, resolution, scale) -> None:
 
 def _user(run, command: str, what: str) -> str:
     """`command` as the desktop user in the session, its output; what failed in `what`'s words."""
-    r = guest.ssh_run(run.ssh_port, run.user, command, capture=True, timeout=60)
+    r = guest.ssh_check(run.ssh_port, run.user, command, what, timeout=60)
     if r.returncode != 0:
         raise DeskError(f"{what} failed: {(r.stderr or r.stdout).decode(errors='replace').strip()[-300:]}")
     return r.stdout.decode()

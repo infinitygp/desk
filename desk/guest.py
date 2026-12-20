@@ -123,20 +123,64 @@ def _ps_argument(arg: str) -> str:
     return "'" + arg.replace("'", "''") + "'"
 
 
-def _ssh_failure(
-    r: subprocess.CompletedProcess, port: int, *, for_retry: bool = False
-) -> str | None:
+_START = "desk-start:"
+_EXIT_255 = "desk-exit:255"
+
+
+def _tracked(command: str, family: str) -> str:
+    """Keep the login shell around to distinguish its child's 255 from ssh's.
+    The Windows wrapper exits with the encoded PowerShell's LASTEXITCODE."""
+    if family == "windows":
+        return (
+            f"[Console]::Out.Write('{_START}'); try {{ {command} }} finally {{ "
+            f"if ($LASTEXITCODE -eq 255) {{ [Console]::Out.Write('{_EXIT_255}') }} }}"
+        )
+    # Do not keep a parent with the snippet in its argv (pgrep -f would
+    # match it). The subshell lets a snippet use exit or exec itself.
+    shell = "sh" if family == "openwrt" else "bash"
+    script = (
+        "c=$DESK_STEP; unset DESK_STEP; "
+        f'printf {_START}; (eval "$c"); rc=$?; '
+        f'if [ "$rc" = 255 ]; then printf {_EXIT_255}; fi; exit "$rc"'
+    )
+    return f"DESK_STEP={shlex.quote(command)} exec {shell} -c {shlex.quote(script)}"
+
+
+class _StepResult(subprocess.CompletedProcess):
+    """The login shell's start and exit evidence, separate from program output."""
+
+    def __init__(self, result: subprocess.CompletedProcess):
+        before, prefix, output = result.stdout.partition(_START.encode())
+        self.started = bool(prefix)
+        self.exited_255 = result.returncode == 255 and output.endswith(_EXIT_255.encode())
+        if self.exited_255:
+            output = output.removesuffix(_EXIT_255.encode())
+        super().__init__(result.args, result.returncode, before + output, result.stderr)
+
+
+def _ssh_failure(r: subprocess.CompletedProcess, port: int, *, for_retry: bool = False) -> str | None:
     """Classify ssh's last diagnostic at LogLevel=ERROR, without copying guest output."""
+    if r.returncode != 255:
+        return None
+    if isinstance(r, _StepResult) and r.started:
+        return None if r.exited_255 else "ssh_disconnect"
     lines = (r.stderr or b"").decode(errors="replace").strip().splitlines()
-    if r.returncode != 255 or not lines:
-        return None
     host = rf"127\.0\.0\.1 port {port}"
-    line = lines[-1]
+    line = lines[-1] if lines else ""
+    # For probes without a start prefix, stdout is the only evidence.
+    started = not isinstance(r, _StepResult) and bool(r.stdout)
+    if not started and re.match(
+        r"channel \d+: open failed: |(?:exec|shell) request failed on channel \d+|"
+        r"mux_client_request_session: session request failed: |Session open refused by peer",
+        line,
+    ):
+        return "ssh_session"
     if re.match(rf"\S+: Connection to {host}: |client_loop: |mux_client_", line):
-        return "ssh_disconnect"
-    # With stdout the command started; it may itself have run ssh.
-    if r.stdout:
+        return "ssh_unavailable" if isinstance(r, _StepResult) else "ssh_disconnect"
+    if started:
         return None
+    if re.match(r"ControlPath |unix_listener: |muxserver_listen: ", line):
+        return "ssh_control_path"
     # These diagnostics name no peer. A nested ssh could have timed out or
     # printed a reset after the command already wrote something to stderr.
     if (
@@ -164,18 +208,41 @@ def _ssh_failure(
     if len(lines) > 1 and re.fullmatch(rf"Disconnected from {host}", line):
         line = lines[-2]
     if re.fullmatch(
-        rf"Received disconnect from {host}:\d+: Too many authentication failures", line
+        rf"Received disconnect from {host}:\d+: (?:Too many authentication failures|No more authentication methods available)",
+        line,
     ):
         return "ssh_authentication"
+    if isinstance(r, _StepResult):
+        return "ssh_unavailable"
     return None
 
 
-def ssh_run(port: int, user: str, command: str, *, capture: bool = False, input: bytes | None = None,
-            timeout: float | None = None) -> subprocess.CompletedProcess:
+def ssh_run(
+    port: int,
+    user: str,
+    command: str,
+    *,
+    capture: bool = False,
+    input: bytes | None = None,
+    timeout: float | None = None,
+    track_start: str | None = None,
+) -> subprocess.CompletedProcess:
+    # On a step's own channel, before any user code: even a silent nested ssh
+    # must not turn its handshake error into permission to run the step twice.
+    if track_start:
+        capture = True
+        command = _tracked(command, track_start)
     # A guest's sshd now and then resets a new connection in the handshake (Windows under load):
     # nothing was started, so the command is sent again rather than reported as failed.
     for pause in (1, 2, None):
-        r = subprocess.run([*ssh_argv(port, user), command], input=input, capture_output=capture, timeout=timeout)
+        try:
+            r = subprocess.run([*ssh_argv(port, user), command], input=input, capture_output=capture, timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            if track_start and e.output:
+                e.output = e.output.replace(_START.encode(), b"", 1)
+            raise
+        if track_start:
+            r = _StepResult(r)
         if (
             pause is None
             or not capture
@@ -207,18 +274,22 @@ def connected(
     return r
 
 
-def lost(
-    r: subprocess.CompletedProcess,
-    port: int,
-    user: str,
-    what: str,
-    *,
-    allow_disconnect: bool = False,
-) -> None:
+def ssh_check(
+    port: int, user: str, command: str, what: str, *, timeout: float, input: bytes | None = None
+) -> subprocess.CompletedProcess:
+    """A desk probe or setting, where 255 is never an expected answer."""
+    try:
+        r = ssh_run(port, user, command, capture=True, timeout=timeout, input=input)
+    except subprocess.TimeoutExpired as e:
+        raise NoConnection(f"{what}: SSH did not answer within {timeout:g}s") from e
+    return connected(r, what, _ssh_failure(r, port) or "ssh_unavailable")
+
+
+def lost(r: subprocess.CompletedProcess, port: int, user: str, what: str, *, allow_disconnect: bool = False) -> None:
     """NoConnection when a command's 255 was ssh's own: ssh said so last, or the guest does not
     answer `exit 0` either. A program may exit 255 itself (`return -1`), and that is its result,
     not desk's failure; a connection lost for a moment answers the `exit 0` and only ssh's line tells."""
-    if r.returncode != 255:
+    if r.returncode != 255 or (isinstance(r, _StepResult) and r.exited_255):
         return
     reason = _ssh_failure(r, port)
     # A reboot may close the connection silently and leave no guest to probe.
@@ -269,7 +340,10 @@ def wait_ready(port: int, user: str, ready: str, timeout: float = 300) -> None:
             last = None
         time.sleep(2)
     # 255 is ssh's own failure; anything else is the check answering "not yet".
-    why = _why(last) if last is None or last.returncode == 255 else f"the check still exits {last.returncode}"
+    if last is None or last.returncode == 255:
+        reason = _ssh_failure(last, port) if last else None
+        raise NoConnection(f"guest not ready after {timeout:.0f}s (SSH: {_why(last)})", reason or "ssh_unavailable")
+    why = f"the check still exits {last.returncode}"
     raise DeskError(f"guest not ready after {timeout:.0f}s ({why}): {ready[:200]}")
 
 
@@ -323,15 +397,21 @@ def agent_set_time(dom, offset: float = 0.0, wait: float = AGENT_WAIT) -> None:
 
 
 def boot_id(port: int, user: str, command: str = "cat /proc/sys/kernel/random/boot_id") -> str:
-    r = ssh_run(port, user, command, capture=True, timeout=15)
-    if r.returncode != 0:
+    r = ssh_check(port, user, command, "reading the guest boot id", timeout=15)
+    if r.returncode != 0 or not r.stdout.strip():
         raise DeskError("cannot read the guest boot id")
     return r.stdout.decode().strip()
 
 
 def shutdown_inhibitors(port: int, user: str) -> list[str]:
-    r = ssh_run(port, user, "busctl --json=short call org.freedesktop.login1 /org/freedesktop/login1 "
-                "org.freedesktop.login1.Manager ListInhibitors", capture=True, timeout=15)
+    r = ssh_check(
+        port,
+        user,
+        "busctl --json=short call org.freedesktop.login1 /org/freedesktop/login1 "
+        "org.freedesktop.login1.Manager ListInhibitors",
+        "reading shutdown inhibitors",
+        timeout=15,
+    )
     if r.returncode != 0:
         return []
     # a(ssssuu): what, who, why, mode, uid, pid
@@ -353,20 +433,39 @@ def reboot(port: int, spec, timeout: float = 300, command: str | None = None) ->
     try:
         # No stdin: a command that asks first (dnf offline reboot without -y) fails at once
         # instead of waiting for an answer while the boot id check below waits for a reboot.
-        r = ssh_run(port, spec.root_user, spec.cmd(command or spec.reboot), capture=True, timeout=30, input=b"")
+        r = ssh_run(
+            port,
+            spec.root_user,
+            spec.cmd(command or spec.reboot),
+            capture=True,
+            timeout=30,
+            input=b"",
+            track_start=spec.family,
+        )
+        lost(r, port, spec.root_user, "sending the reboot command", allow_disconnect=True)
         if r.returncode not in (0, 255):  # 255: the connection dropped as the guest went down
             raise DeskError(f"reboot refused: {r.stderr.decode(errors='replace').strip()}")
-    except subprocess.TimeoutExpired:
-        pass  # the session hung while the guest went down; the boot id check below decides
+    except subprocess.TimeoutExpired as e:
+        # A session can hang as the guest goes down. Only a new ready boot
+        # confirms the reboot; otherwise keep the missing answer as evidence.
+        send_error = NoConnection(f"SSH did not answer the reboot command within {e.timeout:g}s")
+    else:
+        send_error = None
+    unavailable = send_error
     deadline = t0 + timeout
     while time.monotonic() < deadline:
         time.sleep(2)
         try:
             if boot_id(port, user, spec.cmd(spec.boot_id)) != before:
                 break
-        except (DeskError, subprocess.TimeoutExpired):
-            continue
+            unavailable = send_error
+        except NoConnection as e:
+            unavailable = e
+        except DeskError:
+            unavailable = send_error
     else:
+        if unavailable:
+            raise unavailable
         raise DeskError(f"guest did not come back within {timeout:.0f}s")
     wait_ready(port, user, ready, timeout=max(deadline - time.monotonic(), 30))
     return time.monotonic() - t0, inhibitors
