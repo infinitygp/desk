@@ -1,9 +1,11 @@
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from desk import disks
-from desk.config import DeskError
+from desk.config import DeskError, NotDone
 
 
 class Dom:
@@ -26,6 +28,26 @@ class Parse(unittest.TestCase):
         for bad in ("", "10", "0G", "10g", "ten", "10G:Backup", "10G:with space", "10G:" + "x" * 21, "1G:-a"):
             with self.subTest(bad=bad), self.assertRaises(DeskError):
                 disks.parse(bad)
+
+
+class Add(unittest.TestCase):
+    def test_timeout_removes_only_the_new_disk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = mock.Mock(dir=Path(tmp))
+            run.dom.return_value = Dom("<domain/>")
+            disks.directory(run).mkdir()
+            existing = disks.directory(run) / "old.qcow2"
+            existing.write_bytes(b"old")
+            with (
+                mock.patch(
+                    "desk.virt.subprocess.run",
+                    side_effect=subprocess.TimeoutExpired("qemu-img", 60),
+                ),
+                self.assertRaisesRegex(NotDone, "disk data timed out after 60s"),
+            ):
+                disks.add(run, "32M", "data")
+            self.assertEqual(list(disks.directory(run).iterdir()), [existing])
+            self.assertEqual(existing.read_bytes(), b"old")
 
 
 class Remove(unittest.TestCase):

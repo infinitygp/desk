@@ -854,6 +854,38 @@ class Up(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
+    def test_refused_overlay_after_build_never_starts_a_domain_or_leaves_a_disk(self):
+        from contextlib import redirect_stderr, redirect_stdout
+
+        from desk import scenario, virt
+
+        path = self.home / "check.toml"
+        path.write_text(
+            'image = "fedora-44-gnome"\n[build]\nrun = "mkdir built"\n'
+            '[[step]]\nhost = ["test", "-d", "built"]\n'
+        )
+        tool = self.home / "qemu-img"
+        tool.write_text("""#!/bin/sh
+echo partial > "$9"
+echo "overlay refused" >&2
+exit 1
+""")
+        tool.chmod(0o755)
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, PATH=f"{self.home}:{os.environ['PATH']}"),
+            mock.patch("desk.runs.qemu_img_overlay", virt.qemu_img_overlay),
+            redirect_stdout(out),
+            redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(scenario.run_repeat(path, 2), 2)
+        self.assertIn("0 of 2 runs counted", out.getvalue())
+        self.assertIn("NOT CHECKED: VM did not start", out.getvalue())
+        self.assertIn("overlay refused", out.getvalue())
+        self.conn.createXML.assert_not_called()
+        self.conn.restoreFlags.assert_not_called()
+        self.assertEqual(list((self.home / "runs").iterdir()), [])
+
     def test_lock_given_back_once_the_domain_runs(self):
         from desk.config import load_image
 

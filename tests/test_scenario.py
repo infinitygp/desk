@@ -1464,8 +1464,16 @@ class StepLog(unittest.TestCase):
         for domain, start in (("desk-r1", "cold"), ("desk-fedora-44-gnome-warm", "warm")):
             with self.subTest(start=start):
                 run, result, path = self.started(domain)
-                run.log_event.assert_any_call(scenario=str(path.resolve()), steps=1, start=start, browser_image=None,
-                                              version=mock.ANY, prefixes=mock.ANY, attempt=mock.ANY)
+                run.log_event.assert_any_call(
+                    scenario=str(path.resolve()),
+                    steps=1,
+                    start=start,
+                    browser_image=None,
+                    version=mock.ANY,
+                    prefixes=mock.ANY,
+                    attempt=mock.ANY,
+                    setup_expected=True,
+                )
                 self.assertEqual((result["run"], result["cold"], result["built"]), ("r1", start == "cold", True))
 
     def test_a_build_that_fails_leaves_the_collector_without_built(self):

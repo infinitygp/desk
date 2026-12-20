@@ -1193,6 +1193,17 @@ def _step(run, spec, steps: Steps, step: dict, capture=None) -> str:
     return "" if said is None else said
 
 
+def _event(run, *, diagnostic: bool = False, **event) -> None:
+    """A missing event stops a check, but must not replace a failure already seen."""
+    try:
+        run.log_event(**event)
+    except OSError as e:
+        why = f"run {run.id}: incomplete report; could not write log.jsonl: {e}"
+        if not diagnostic:
+            raise NotDone(why) from e
+        print(f"[desk] warning: {why}", file=sys.stderr)
+
+
 def _start_attempt(run, path: Path, data: dict, **fields) -> str:
     """Fingerprint the parsed setup and each successive prefix, before substitutions."""
     setup = {key: value for key, value in data.items() if key != "step"}
@@ -1202,7 +1213,8 @@ def _start_attempt(run, path: Path, data: dict, **fields) -> str:
         digest.update(json.dumps(step, sort_keys=True).encode())
         prefixes.append(digest.hexdigest())
     attempt = uuid.uuid4().hex
-    run.log_event(
+    _event(
+        run,
         scenario=str(path.resolve()),
         browser_image=data.get("browser"),
         steps=len(prefixes),
@@ -1222,7 +1234,7 @@ class _Setup:
 
 @contextmanager
 def _setup(run, path: Path, data: dict, **fields):
-    setup = _Setup(_start_attempt(run, path, data, **fields))
+    setup = _Setup(_start_attempt(run, path, data, setup_expected=True, **fields))
     started = time.monotonic()
     status = "not_checked"
     failure = {}
@@ -1236,7 +1248,9 @@ def _setup(run, path: Path, data: dict, **fields):
         failure = dict(setup_stage=setup.stage, detail=str(e))
         raise DeskError(f"setup ({setup.stage}): {e}") from e
     finally:
-        run.log_event(
+        _event(
+            run,
+            diagnostic=status != "ready",
             attempt=setup.attempt,
             setup=status,
             setup_seconds=round(time.monotonic() - started, 3),
@@ -1268,16 +1282,20 @@ def run_scenario(path: Path, keep: bool = False, image: str | None = None, no_bu
         build["build"] = built
     result["built"] = True
     agent, _ = runs.agent_process()
-    run = runs.up(
-        spec,
-        label=f"scenario {base.name}/{path.name}" + (f" ({agent})" if agent else ""),
-        displays=data.get("displays", 1),
-        usbvfiod=bool(data.get("usbvfiod")),
-        source="scenario",
-    )
+    try:
+        run = runs.up(
+            spec,
+            label=f"scenario {base.name}/{path.name}"
+            + (f" ({agent})" if agent else ""),
+            displays=data.get("displays", 1),
+            usbvfiod=bool(data.get("usbvfiod")),
+            source="scenario",
+        )
+    except (NotDone, OSError, subprocess.SubprocessError, libvirt.libvirtError) as e:
+        raise DeskError(f"VM did not start; no scenario report: {e}") from e
     print(f"run {run.id} ({spec.name})", flush=True)
     result.update(run=run.id, cold=run.domain == f"desk-{run.id}", steps=[])
-    ok, brun = True, None
+    ok, brun = None, None
     try:
         with _setup(
             run, path, data, start="cold" if result["cold"] else "warm", **build
@@ -1319,15 +1337,29 @@ def run_scenario(path: Path, keep: bool = False, image: str | None = None, no_bu
         ok = _run_steps(run, runs.spec_for(run), data, attempt=setup.attempt, observed=observations(path, data), base=base,
                         machine=_Browser(brun, run) if brun else None, outcomes=result["steps"], artifacts=artifacts)
     finally:
-        if brun:
-            # Its screenshots and steps are in the scenario's report.
-            evidence.finish(brun, keep=keep, report=False, running=keep, stopped=True)
-        # Also when the VM is gone: the steps and why the guest was lost are in its directory.
-        report, videos = evidence.finish(run, keep=keep, running=keep, stopped=True)
-        if report:
-            print(f"report: {report / 'report.md'}")
-        for v in videos:
-            print(f"video: {v}")
+        # A browser teardown failure must not skip the scenario machine's teardown.
+        problem = None
+        for machine in (brun, run):
+            if machine is None:
+                continue
+            try:
+                report, videos = evidence.finish(
+                    machine,
+                    keep=keep,
+                    running=keep,
+                    stopped=True,
+                    report=machine is run,
+                )
+            except (DeskError, OSError, libvirt.libvirtError) as e:
+                problem = f"run {machine.id}: incomplete report or teardown: {e}"
+                print(f"[desk] warning: {problem}", file=sys.stderr)
+                continue
+            if report:
+                print(f"report: {report / 'report.md'}")
+            for v in videos:
+                print(f"video: {v}")
+        if problem and ok:
+            raise DeskError(problem)
     print("scenario passed" if ok else "scenario FAILED")
     if keep and run.live_domain() is not None:
         print(f"run {run.id} left running: desk -r {run.id} COMMAND; desk down {run.id} when done; "
@@ -1543,8 +1575,8 @@ def _run_steps(run, spec, data: dict, first: int = 1, observed: dict | None = No
         on_browser += (Steps(on_browser[1], machine),)
 
     def log(**event):
-        run.log_event(attempt=attempt, **event)
         outcomes.append(event)
+        _event(run, diagnostic=event.get("ok") is False, attempt=attempt, **event)
 
     def capture(index, files, result):
         try:
@@ -1628,7 +1660,9 @@ def _run_steps(run, spec, data: dict, first: int = 1, observed: dict | None = No
                     unchecked = e
                 elif isinstance(e, (browser.Unchecked, ObserveError, NotDone)):
                     unchecked = e
-                elif isinstance(e, (subprocess.TimeoutExpired, OSError, libvirt.libvirtError)) or action in ("shot", "display"):
+                elif isinstance(
+                    e, (subprocess.TimeoutExpired, OSError, libvirt.libvirtError)
+                ) or action in ("shot", "display", "disk_add"):
                     unchecked = NotDone(detail)
             seconds = round(time.monotonic() - t0, 1)
             outcome = "passed" if passed else "not_checked" if unchecked else "failed"
@@ -1648,9 +1682,21 @@ def _run_steps(run, spec, data: dict, first: int = 1, observed: dict | None = No
                     shot = run.next_shot_path(f"failed-step-{i}")
                     shot.write_bytes(display.screenshot(target.dom()))
                 except Exception as e:  # noqa: BLE001 - a screenshot must not replace the step's result
-                    run.log_event(attempt=attempt, shot_step=i, shot_error=str(e) or type(e).__name__)
+                    _event(
+                        run,
+                        diagnostic=True,
+                        attempt=attempt,
+                        shot_step=i,
+                        shot_error=str(e) or type(e).__name__,
+                    )
                 else:
-                    run.log_event(attempt=attempt, shot_step=i, shot=str(shot))
+                    _event(
+                        run,
+                        diagnostic=True,
+                        attempt=attempt,
+                        shot_step=i,
+                        shot=str(shot),
+                    )
                 if unchecked:
                     raise unchecked
                 # soft: an independent check whose failure should not hide the ones after it.

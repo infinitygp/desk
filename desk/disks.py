@@ -13,6 +13,7 @@ from pathlib import Path
 import libvirt
 
 from .config import DeskError, NotDone
+from .virt import discard_disk, qemu_img_create
 
 # virtio-blk serials hold at most 20 bytes.
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,19}")
@@ -94,30 +95,15 @@ def _add(run, size: str, name: str | None) -> str:
         raise DeskError("no free disk name in the guest")
     directory(run).mkdir(exist_ok=True)
     path = directory(run) / f"{name}.qcow2"
+    qemu_img_create(path, f"disk {name}", size=size)
     try:
-        subprocess.run(
-            ["qemu-img", "create", "-q", "-f", "qcow2", str(path), size],
-            check=True,
-            stderr=subprocess.PIPE,
-            timeout=60,
-        )
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-        path.unlink(missing_ok=True)
-        if isinstance(e, subprocess.TimeoutExpired):
-            raise NotDone(
-                f"qemu-img create for disk {name} timed out after {e.timeout}s"
-            ) from e
-        why = " ".join((e.stderr or b"").decode(errors="replace").split())[-500:]
-        raise NotDone(
-            f"qemu-img create for disk {name} failed (exit {e.returncode})"
-            + (f": {why}" if why else "")
-        ) from e
-    path.chmod(0o644)
-    try:
+        path.chmod(0o644)
         dom.attachDeviceFlags(_xml(path, name, dev), libvirt.VIR_DOMAIN_AFFECT_LIVE)
-    except libvirt.libvirtError as e:
-        path.unlink()
-        raise DeskError(f"could not plug in the disk: {e}") from None
+    except (OSError, libvirt.libvirtError) as e:
+        discard_disk(path)
+        raise NotDone(
+            f"could not plug in disk {name}: {' '.join(str(e).split())}"
+        ) from e
     run.log_event(disk="add", name=name, size=size)
     return name
 

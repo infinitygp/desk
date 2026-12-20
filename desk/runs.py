@@ -923,14 +923,14 @@ def _up(
               label=label or auto_label, holder=holder, owner=os.environ.get("AGENT_SESSION") or None,
               shared_memory=shared_memory, vnc_dir=vnc_dir, graphics=screen,
               timezone=made.get("timezone", spec.timezone), layout=made.get("layout", spec.layout))
-    run.save()
-    # In use by this process until it ends: a scenario or selftest keeps its run through steps
-    # longer than the idle limit.
-    run.hold()
-
     disk, nvram = rd / "disk.qcow2", rd / "VARS.qcow2"
     boot_disk = None
     try:
+        # Teardown must still be able to take its lock if the disk fills up.
+        (rd / ".teardown").touch()
+        run.save()
+        # A scenario or selftest keeps its run through steps longer than the idle limit.
+        run.hold()
         if cold:
             # A derived image's build holds the disk and the firmware variables of the run it was saved from.
             from_base = fresh or derived
@@ -951,6 +951,13 @@ def _up(
             reflink_copy(warm_dir / "VARS.qcow2", nvram)
             template = saved_xml
         nvram.chmod(0o644)
+    except BaseException:
+        # Only our freshly allocated directory exists; no domain has started.
+        shutil.rmtree(rd, ignore_errors=True)
+        if vnc_dir:
+            shutil.rmtree(vnc_dir, ignore_errors=True)
+        raise
+    try:
         if usbvfiod:
             # Before the domain: the controller is added to the booted guest, to a server that listens.
             from . import usbvfiod as controller

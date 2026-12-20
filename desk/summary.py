@@ -78,6 +78,9 @@ def _attempt(header: dict, events: list[dict], last: dict[int, dict]) -> dict:
     first = header.get("first", 1)
     setup = next((ev for ev in events if "setup" in ev), None)
     stop = None
+    # Even a scenario with no steps must finish setup. Older logs have no such event.
+    if header.get("setup_expected") and setup is None:
+        stop = "incomplete"
     if setup and setup["setup"] != "ready":
         stop = setup["setup"]
     if any(

@@ -1,3 +1,4 @@
+import errno
 import os
 import subprocess
 import time
@@ -5,6 +6,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+
+import libvirt
 
 from desk.config import DeskError
 from desk.evidence import (
@@ -135,7 +138,7 @@ class ScenarioAttempts(unittest.TestCase):
             self.summary = json.loads((out / "summary.json").read_text())
             return (out / "report.md").read_text()
 
-    def execute(self, steps, code, *options):
+    def execute(self, steps, code, *options, finish_error=None):
         from desk import cli, scenario
 
         path = self.root / "check.toml"
@@ -143,13 +146,20 @@ class ScenarioAttempts(unittest.TestCase):
         with (
             mock.patch.object(scenario.runs, "up", return_value=self.run),
             mock.patch.object(scenario.runs, "spec_for", return_value=scenario.load_image(self.run.image)),
-            mock.patch.object(scenario.evidence, "finish", return_value=(None, [])),
+            mock.patch.object(
+                scenario.evidence,
+                "finish",
+                return_value=(None, []),
+                side_effect=finish_error,
+            ),
             mock.patch.object(scenario.display, "screenshot", side_effect=DeskError("VM gone")),
-            mock.patch("sys.stdout") as out, mock.patch("sys.stderr"),
+            mock.patch("sys.stdout") as out,
+            mock.patch("sys.stderr") as err,
             self.assertRaises(SystemExit) as stopped,
         ):
             cli.main(["scenario", "run", str(path), *options])
         self.assertEqual(stopped.exception.code, code)
+        self.stderr = "".join(c.args[0] for c in err.write.call_args_list)
         return "".join(c.args[0] for c in out.write.call_args_list)
 
     def test_typing_evidence_is_separate_from_passing(self):
@@ -937,7 +947,7 @@ confirms_type = 6
         self.assertNotIn("no copy", verdict)
         self.assertIn("no copy", history)
 
-    def test_disk_creation_failure_does_not_stop_a_series_after_build(self):
+    def fail_first_disk_create(self):
         self.run.dom.return_value.XMLDesc.return_value = "<domain/>"
         tool = self.root / "qemu-img"
         tool.write_text("""#!/bin/sh
@@ -948,14 +958,19 @@ if mkdir "$5.tried" 2>/dev/null; then
 fi
 """)
         tool.chmod(0o755)
-        with mock.patch.dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}"):
-            said = self.execute(
-                'disks = ["1G:data"]\n[build]\nrun = "mkdir built"\n'
-                '[[step]]\nhost = ["test", "-d", "built"]\n',
-                2,
-                "--repeat",
-                "2",
-            )
+        self.enterContext(
+            mock.patch.dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}")
+        )
+
+    def test_disk_creation_failure_does_not_stop_a_series_after_build(self):
+        self.fail_first_disk_create()
+        said = self.execute(
+            'disks = ["1G:data"]\n[build]\nrun = "mkdir built"\n'
+            '[[step]]\nhost = ["test", "-d", "built"]\n',
+            2,
+            "--repeat",
+            "2",
+        )
         self.assertIn("NOT CHECKED: setup (disk): qemu-img create", said)
         self.assertIn("No space left on device", said)
         self.assertIn("1 of 2 runs counted, 1 not checked", said)
@@ -974,6 +989,115 @@ fi
         self.assertEqual(first["steps"], [])
         self.assertTrue(second["build_skipped"])
         self.assertEqual(second["result"], "passed")
+
+    def refuse_attachment(self):
+        dom = self.run.dom.return_value
+        dom.XMLDesc.return_value = "<domain/>"
+        dom.attachDeviceFlags.side_effect = libvirt.libvirtError("attachment refused")
+        tool = self.root / "qemu-img"
+        tool.write_text('#!/bin/sh\necho data > "$5"\n')
+        tool.chmod(0o755)
+        self.enterContext(
+            mock.patch.dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}")
+        )
+
+    def test_disk_refusals_are_not_product_failures(self):
+        self.refuse_attachment()
+        said = self.execute('[[step]]\ndisk_add = "32M:data"\n', 2, "--repeat", "2")
+        self.assertEqual(self.run.dom.return_value.attachDeviceFlags.call_count, 2)
+        self.assertFalse((self.root / "disks/data.qcow2").exists())
+        self.assertIn("0 of 2 runs counted, 2 not checked", said)
+        self.assertNotIn("FAILED", said)
+        for text in (said, self.report()):
+            self.assertIn("disk data: attachment refused", text)
+        self.assertEqual(
+            [a["result"] for a in self.summary["attempts"]], ["not_checked"] * 2
+        )
+        self.assertEqual(
+            [e["outcome"] for e in self.events if "step" in e], ["not_checked"] * 2
+        )
+
+    def test_disk_error_survives_failed_setup_log_and_report_after_build(self):
+        self.fail_first_disk_create()
+        saved = self.run.log_event.side_effect
+        full = OSError(errno.ENOSPC, "no room for log")
+
+        def log(**event):
+            if event.get("setup") == "not_checked":
+                raise full
+            saved(**event)
+
+        self.run.log_event.side_effect = log
+        with mock.patch("desk.scenario._copy_artifacts") as copy:
+            said = self.execute(
+                'disks = ["32M:data"]\n[build]\nrun = "mkdir built && touch built/app"\n'
+                'artifacts = ["built/app"]\n[[step]]\nhost = ["test", "-f", "built/app"]\n',
+                2,
+                "--repeat",
+                "2",
+                finish_error=[full, (None, [])],
+            )
+        self.assertIn("NOT CHECKED: setup (disk): qemu-img create", said)
+        self.assertIn("No space left on device", said)
+        self.assertIn("incomplete report", self.stderr)
+        self.assertIn("log.jsonl: [Errno 28] no room for log", self.stderr)
+        self.assertIn("1 of 2 runs counted, 1 not checked", said)
+        self.assertEqual(
+            [c.args[2] for c in copy.call_args_list], [[self.root / "built/app"]] * 2
+        )
+        self.assertIn("scenario passed", said)
+
+    def test_missing_setup_event_cannot_pass_a_scenario_with_no_steps(self):
+        self.fail_first_disk_create()
+        saved = self.run.log_event.side_effect
+
+        def log(**event):
+            if "setup" in event:
+                raise OSError(errno.ENOSPC, "no room for setup")
+            saved(**event)
+
+        self.run.log_event.side_effect = log
+        self.execute('disks = ["32M:data"]\n', 2)
+        self.assertIn("setup (disk): qemu-img create", self.stderr)
+        self.assertIn("result: INCOMPLETE", self.report())
+        self.assertEqual(self.summary["result"], "incomplete")
+
+    def test_lost_disk_step_and_screenshot_events_preserve_the_refusal(self):
+        self.refuse_attachment()
+        saved = self.run.log_event.side_effect
+
+        def log(**event):
+            if "step" in event or "shot_step" in event:
+                raise OSError(errno.ENOSPC, "no room for events")
+            saved(**event)
+
+        self.run.log_event.side_effect = log
+        said = self.execute(
+            '[[step]]\ndisk_add = "32M:data"\n',
+            2,
+            "--repeat",
+            "2",
+            finish_error=libvirt.libvirtError("domain disappeared"),
+        )
+        self.assertIn(
+            "NOT CHECKED: step 1: could not plug in disk data: attachment refused", said
+        )
+        self.assertIn("0 of 2 runs counted", said)
+        self.assertIn("no room for events", self.stderr)
+        self.assertIn("domain disappeared", self.stderr)
+
+    def test_product_failure_counts_even_if_next_disk_is_refused(self):
+        self.refuse_attachment()
+        said = self.execute(
+            '[[step]]\nhost = ["sh", "-c", "test -d tried || { mkdir tried; exit 1; }"]\n'
+            '[[step]]\ndisk_add = "32M:data"\n',
+            1,
+            "--repeat",
+            "2",
+        )
+        self.assertIn("FAILED at step 1", said)
+        self.assertIn("NOT CHECKED: step 2", said)
+        self.assertIn("1 of 2 runs counted, 1 not checked", said)
 
     def test_build_time_is_not_artifact_lookup_and_commands_stay_out(self):
         steps = '[build]\nrun = "echo private"\n[[step]]\nhost = ["true"]\n'

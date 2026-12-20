@@ -199,6 +199,10 @@ run and fail in another (`scenario.run_repeat`); a state one run left behind can
 next.
 
 - `[build]` runs in the first only, so every run tests the same artifacts.
+- A failed build stops the series. After the build, a failed overlay leaves the run without
+  a VM, a failed `disks` entry stops setup at `disk`, and a refused `disk_add` stops at that
+  step. All three are `NOT CHECKED`. The counts come from memory, so a failed log write
+  cannot hide the disk error or prevent the next run.
 - A run desk could not finish counts for nothing, neither as passed nor as failed steps, and the
   exit code follows `--all`'s rule (1, then 2, then 0).
 - The summary names the steps that both passed and failed with each failure's first line.
@@ -281,9 +285,11 @@ All durations are **seconds on the host's monotonic clock**. `null` means no mea
 | `evidence.seconds` | This collection through Markdown and file copies, including any observation shutdown and video encoding/copy at teardown, excluding VM destruction. |
 
 `result` is `passed`, `failed` (expectation), `not_checked` (technical stop),
-`interrupted` (Ctrl-C), `incomplete` (missing steps without a known failure) or
+`interrupted` (Ctrl-C), `incomplete` (missing steps or a missing setup result) or
 `unclassified` (legacy failure). `stop` identifies a setup failure or interruption,
-otherwise null. `setup_stage` names the operation that failed (for example
+or is `incomplete` if the header has `setup_expected: true` but no setup event followed.
+This matters even with zero steps. Otherwise `stop` is null.
+`setup_stage` names the operation that failed (for example
 `artifact_copy`), even for a scenario with no steps. Each step has its number,
 `kind`, `outcome` (including `skipped`) and `guest_unavailable` (lost SSH or
 unavailable session agent). When known, `reason` distinguishes

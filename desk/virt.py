@@ -3,6 +3,7 @@
 import json
 import socket
 import subprocess
+import sys
 import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -10,7 +11,7 @@ from pathlib import Path
 import libvirt
 import libvirt_qemu
 
-from .config import URI, DeskError
+from .config import URI, DeskError, NotDone
 
 libvirt.registerErrorHandler(lambda _ctx, _err: None, None)
 
@@ -72,11 +73,48 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def discard_disk(path: Path) -> None:
+    """Keep the original create or attach error if cleanup also fails."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as e:
+        print(f"[desk] warning: could not remove {path}: {e}", file=sys.stderr)
+
+
+def qemu_img_create(
+    path: Path, label: str, *, size: str | None = None, backing: Path | None = None
+) -> None:
+    what = f"qemu-img create for {label}"
+    args = ["-F", "qcow2", "-b", str(backing)] if backing else []
+    args.append(str(path))
+    if size:
+        args.append(size)
+    try:
+        # Reserve the name before letting qemu-img write it or cleanup remove it.
+        path.touch(exist_ok=False)
+    except OSError as e:
+        raise NotDone(f"{what}: {e}") from e
+    try:
+        subprocess.run(
+            ["qemu-img", "create", "-q", "-f", "qcow2", *args],
+            check=True,
+            stderr=subprocess.PIPE,
+            timeout=60,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
+        discard_disk(path)
+        if isinstance(e, subprocess.TimeoutExpired):
+            raise NotDone(f"{what} timed out after {e.timeout}s") from e
+        if isinstance(e, OSError):
+            raise NotDone(f"{what}: {e}") from e
+        why = " ".join((e.stderr or b"").decode(errors="replace").split())[-500:]
+        raise NotDone(
+            f"{what} failed (exit {e.returncode})" + (f": {why}" if why else "")
+        ) from e
+
+
 def qemu_img_overlay(backing: Path, overlay: Path) -> None:
-    subprocess.run(
-        ["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", str(backing), str(overlay)],
-        check=True,
-    )
+    qemu_img_create(overlay, f"overlay {overlay.name}", backing=backing)
 
 
 def backing_files(disk: Path, *, timeout: float | None = None) -> list[Path]:
