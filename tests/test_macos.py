@@ -273,6 +273,10 @@ class Reports(unittest.TestCase):
             self.addCleanup(reports.close)
             url = f"http://127.0.0.1:{reports.port}/{reports.token}"
             self.assertEqual(urllib.request.urlopen(f"{url}/recovery.sh", timeout=10).read(), b"echo hi\n")
+            # The server records the fetch after writing the last byte, which we can read first.
+            deadline = time.monotonic() + 2
+            while not reports.fetched and time.monotonic() < deadline:
+                time.sleep(0.01)
             self.assertEqual(reports.fetched, {"recovery.sh"})
             # Another guest reaches the host's loopback too, but not the build's token.
             for wrong in (f"{url}/other", f"http://127.0.0.1:{reports.port}/recovery.sh"):
