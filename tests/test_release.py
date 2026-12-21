@@ -39,6 +39,22 @@ def sign(pyz: Path, key: Path, namespace: str = "desk-release") -> None:
 
 
 class Release(unittest.TestCase):
+    def test_a_changed_file_mode_is_rejected_before_signing(self):
+        from desk.config import DeskError
+        from scripts.verify_release import check_build
+
+        candidate = self.dir / "unsigned.pyz"
+        check_build("v9.9.9-test", self.pyz)
+        with zipfile.ZipFile(self.pyz) as src, candidate.open("wb") as target:
+            target.write(b"#!/usr/bin/python3\n")
+            with zipfile.ZipFile(target, "w") as dst:
+                for item in src.infolist():
+                    if item.filename == "images/desktops/gnome/provision.sh":
+                        item.external_attr &= ~(0o100 << 16)
+                    dst.writestr(item, src.read(item))
+        with self.assertRaisesRegex(DeskError, "provision.sh differs"):
+            check_build("v9.9.9-test", candidate)
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()

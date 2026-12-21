@@ -40,6 +40,9 @@ How it works:
 
 A host that only uses desk needs no checkout. `desk.pyz` runs on the system's `python3` with
 the distribution's libvirt bindings (see [Host requirements](#host-requirements)).
+For a release tag, [GitHub Actions](.github/workflows/release.yml) builds `desk.pyz`, signs it
+with the dedicated SSH release key and checks it against the tag before publishing both
+`desk.pyz` and `desk.pyz.sig`.
 
 **First install, including the move from v0.2.0:** save the single `ssh-ed25519 …` key from
 [desk/release_signers](desk/release_signers) without the `desk-release ` prefix as

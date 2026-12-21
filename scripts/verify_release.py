@@ -16,6 +16,11 @@ from scripts.build import ROOT, build_id, git, repo_slug, sources
 
 def verify(version: str, pyz: Path) -> None:
     verify_signature(pyz)
+    check_build(version, pyz)
+
+
+def check_build(version: str, pyz: Path) -> None:
+    """Compare a candidate with a clean checkout before signing. Downloads must use verify()."""
     files = sources()
     revision = git("rev-parse", "HEAD")
     expected = {"version": version, "revision": revision, "repo": repo_slug(), "id": build_id(ROOT, files)}

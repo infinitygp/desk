@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Builds desk.pyz, the single-file release, from the files of this checkout that git does not
 ignore, as they are in the working tree: the code, the image definitions, the skill and the
-licence, with scripts/pyz_main.py as its entry point. Run locally before testing and signing:
+licence, with scripts/pyz_main.py as its entry point. Run by the release workflow or for a trial:
 
     /usr/bin/python3 scripts/build.py [--version vX.Y.Z] [--output dist/desk.pyz]
 """
